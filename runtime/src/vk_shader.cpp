@@ -386,13 +386,68 @@ static std::vector<uint32_t> nan_guard(const std::vector<uint32_t>& in) {
     if (!told) told = true, log("vk: NaN guard on fragment colour outputs (%s)", e && (*e == '0' || *e == '1') ? "setting nan_guard" : "AMD GPU");
     return o;
 }
+// Vertex outputs the shader never writes (GitHub #21, AMD: white box around the skill-cast aura). Ryujinx gives every
+// output the next stage reads a default of (0, 0, 0, 1) at the start of main, but only when the stages are translated
+// together (TranslatorContext.SetNextStage); NxShader translates each stage alone, so outputs the vertex shader leaves
+// unwritten reach the fragment shader undefined. The cast aura's fragment shader takes alpha = clamp(tex.r * in4.w *
+// in0.w) * in3.x and its vertex shader never writes location 4's w: NVIDIA happens to give a usable value, AMD junk,
+// and the whole billboard came out opaque. Every Location vec4 output of a vertex shader is set to (0, 0, 0, 1) first;
+// what the shader writes afterwards replaces it. NX_INIT_OUTPUTS=0 turns it off. Applied in make_module like
+// nan_guard: spirv_hash is unchanged.
+static std::vector<uint32_t> init_outputs(const std::vector<uint32_t>& in) {
+    static const char* e = getenv("NX_INIT_OUTPUTS");
+    if (e && *e == '0') return {};
+    uint32_t entry = 0, tfloat = 0, tvec4 = 0;
+    std::vector<uint32_t> located, builtin, outs;
+    std::unordered_map<uint32_t, uint32_t> out_ptr;
+    size_t first_fn = 0;
+    for (size_t w = 5; w < in.size();) {
+        const uint32_t op = in[w] & 0xFFFF, n = in[w] >> 16;
+        if (!n) return {};
+        if (op == 15 && in[w + 1] == 0) entry = in[w + 2];                                        // OpEntryPoint Vertex
+        else if (op == 71 && in[w + 2] == 30) located.push_back(in[w + 1]);                      // OpDecorate Location
+        else if (op == 71 && in[w + 2] == 11) builtin.push_back(in[w + 1]);                      // OpDecorate BuiltIn
+        else if (op == 22 && in[w + 2] == 32) tfloat = in[w + 1];                                // OpTypeFloat 32
+        else if (op == 23 && in[w + 3] == 4 && in[w + 2] == tfloat && tfloat) tvec4 = in[w + 1]; // OpTypeVector float 4
+        else if (op == 32 && in[w + 2] == 3) out_ptr[in[w + 1]] = in[w + 3];                     // OpTypePointer Output
+        else if (op == 59 && in[w + 3] == 3 && tvec4 && out_ptr[in[w + 1]] == tvec4 &&
+                 std::count(located.begin(), located.end(), in[w + 2]) &&
+                 !std::count(builtin.begin(), builtin.end(), in[w + 2])) outs.push_back(in[w + 2]);  // OpVariable Output
+        else if (op == 54 && !first_fn) first_fn = w;                                            // OpFunction
+        w += n;
+    }
+    if (!entry || outs.empty() || !first_fn) return {};
+    uint32_t bound = in[3];
+    std::vector<uint32_t> o(in.begin(), in.begin() + first_fn);
+    o.reserve(in.size() + 8 + 3 * outs.size());
+    const uint32_t f0 = bound++, f1 = bound++, v = bound++;
+    o.insert(o.end(), {4u << 16 | 43, tfloat, f0, 0u, 4u << 16 | 43, tfloat, f1, 0x3f800000u,  // OpConstant 0.0 / 1.0
+                       7u << 16 | 44, tvec4, v, f0, f0, f0, f1});                             // OpConstantComposite
+    bool in_main = false, done = false, after_label = false;
+    for (size_t w = first_fn; w < in.size();) {
+        const uint32_t op = in[w] & 0xFFFF, n = in[w] >> 16;
+        if (op == 54) in_main = in[w + 2] == entry;
+        if (in_main && !done && after_label && op != 59) {  // past main's first label and its OpVariables
+            for (uint32_t x : outs) o.insert(o.end(), {3u << 16 | 62, x, v});  // OpStore
+            done = true;
+        }
+        if (in_main && !done && op == 248) after_label = true;  // OpLabel
+        o.insert(o.end(), in.begin() + w, in.begin() + w + n);
+        w += n;
+    }
+    if (!done) return {};
+    o[3] = bound;
+    return o;
+}
 static std::unordered_map<uint64_t, VkShaderModule> g_module_by_hash;  // one module per SPIR-V hash; g_mh_lock
 VkShaderModule make_module(const Translated& t, bool shared) {
     const uint64_t h = spirv_hash(t);
     if (shared) { std::lock_guard<std::mutex> l(g_mh_lock); if (auto it = g_module_by_hash.find(h); it != g_module_by_hash.end()) return it->second; }
     const std::vector<uint32_t> patched = integer_samplers(t.spirv);
     const std::vector<uint32_t> guarded = nan_guard(patched.empty() ? t.spirv : patched);
-    const std::vector<uint32_t>& code = !guarded.empty() ? guarded : patched.empty() ? t.spirv : patched;
+    const std::vector<uint32_t>& code0 = !guarded.empty() ? guarded : patched.empty() ? t.spirv : patched;
+    const std::vector<uint32_t> inited = init_outputs(code0);
+    const std::vector<uint32_t>& code = inited.empty() ? code0 : inited;
     VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
     ci.codeSize = code.size() * 4;
     ci.pCode = code.data();
