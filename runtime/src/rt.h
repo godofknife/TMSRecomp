@@ -211,6 +211,7 @@ float game_base_dt();                       // hle_sys.cpp: the step set_game_dt
 void window_resized();                      // vk.cpp: the window's pixel size changed (ui.cpp event): rebuild the swapchain
 void set_game_dt(float dt);                 // hle_sys.cpp: the game's per-frame time step in seconds
 extern std::atomic<int> g_shadow_detail;    // vk_replay.cpp: setting shadow_detail (1: no far shadow map)
+extern std::atomic<uint64_t> g_skip_tex;    // vk_replay.cpp: debug, NX_CONTROL "skiptex W H FMT" drops draws sampling such a texture (#21)
 extern std::atomic<uint64_t> g_skip_code;   // vk_replay.cpp: debug, live NX_SKIP_CODE (lo << 32 | hi), NX_CONTROL "skipcode lo-hi"
 extern std::atomic<int> g_skip_shadow;      // vk_replay.cpp: debug, drop shadow casters
 bool ui_smooth();                          // hle_sys.cpp: setting ui_smooth: sprites glide between UI ticks above 60 fps

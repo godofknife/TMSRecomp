@@ -1651,6 +1651,10 @@ static SmaaPass smaa_pipe(const uint32_t* spv, size_t size) {
 }  // namespace nvn
 std::atomic<int> rt::g_shadow_detail{getenv("NX_SHADOW_DETAIL") ? atoi(getenv("NX_SHADOW_DETAIL")) : 0};  // setting shadow_detail: 0 full, 1 low
 std::atomic<uint64_t> rt::g_skip_code{0};  // NX_CONTROL "skipcode lo-hi" (debug; "skipcode 1-1" = none)
+// NX_CONTROL "skiptex W H FMT" (debug, issue #21): drop draws that sample a W x H texture of nvn format FMT (hex), a key
+// that stays the same when the game loads an effect's shaders at a new address on every cast; "skiptex 0" = none
+std::atomic<uint64_t> rt::g_skip_tex{0};
+static bool g_skip_tex_hit;
 std::atomic<int> rt::g_skip_shadow{0};  // NX_CONTROL "skipshadow N" (debug): 1 casters off, 2 off every other frame
 namespace nvn {
 static bool smaa_in_place(VkCommandBuffer cb, Image* im) {
@@ -2220,6 +2224,9 @@ static VkDescriptorSet bind_resources(VkCommandBuffer cb, Combo* pv) {
                     if (was) begin_rendering(cb);
                 }
                 g_stats_tex_draws++;
+                if (const uint64_t sk = rt::g_skip_tex.load(std::memory_order_relaxed); sk && t &&
+                    sk == ((uint64_t)t->width << 40 | (uint64_t)t->height << 16 | (t->format & 0xFFFF)))
+                    g_skip_tex_hit = true;
                 if (im && im->written) g_stats_tex_written++;
                 if (im && im->resist == 1) g_resist_hash = im->resist_hash;
                 if (g_log_bindings) log("  bind stage %u tex cbuf %d handle %d <- nvn index %d handle %llx -> tex %08x %ux%u nvn fmt %#x target %u flags %#x swizzle %x%x%x%x%s", st.stage, r.slot, r.handle, idx, (unsigned long long)h, t ? t->guest : 0, t ? t->width : 0, t ? t->height : 0, t ? t->format : 0, t ? t->target : 0, t ? t->flags : 0, t ? t->swizzle[0] : 0, t ? t->swizzle[1] : 0, t ? t->swizzle[2] : 0, t ? t->swizzle[3] : 0, im && im->from_pool ? " (pool)" : im && im->written ? " (rendered)" : "");
@@ -2903,7 +2910,9 @@ static void draw(VkCommandBuffer cb, const Cmd& k) {
     uint32_t mode = k.a[0];
     VkPipeline p = pipeline(pv, mode);
     if (!p) { g_skip[2]++; return; }
+    g_skip_tex_hit = false;
     VkDescriptorSet set = bind_resources(cb, pv);
+    if (g_skip_tex_hit) { g_skip[5]++; return; }
     if (g_log_bindings) {
         g_log_draws--;
         std::string a;

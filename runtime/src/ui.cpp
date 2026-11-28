@@ -304,6 +304,12 @@ static uint64_t control_buttons(uint64_t now) {
                             rt::g_skip_code = (uint64_t)lo << 32 | hi;
                             log("skipcode %08x-%08x", lo, hi);
                         }
+                        else if (cmd.rfind("skiptex", 0) == 0) {  // skiptex W H FMT (fmt hex): drop draws sampling such a texture; "skiptex 0" = none
+                            unsigned w = 0, h = 0, f = 0;
+                            sscanf(cmd.c_str() + 7, "%u %u %x", &w, &h, &f);
+                            rt::g_skip_tex = w && h ? (uint64_t)w << 40 | (uint64_t)h << 16 | (f & 0xFFFF) : 0;
+                            log("skiptex %ux%u fmt %#x%s", w, h, f, w && h ? "" : " (off)");
+                        }
                         else if (cmd.rfind("skipshadow ", 0) == 0) rt::g_skip_shadow = atoi(cmd.c_str() + 11);
                         else if (cmd.rfind("aa ", 0) == 0) rt::apply_aa(atoi(cmd.c_str() + 3));
                         else if (cmd.rfind("upq ", 0) == 0) rt::apply_fsr3_quality(atoi(cmd.c_str() + 4));
