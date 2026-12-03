@@ -834,6 +834,12 @@ static void ui_thread() {
         log("input: DS4Windows is running: %s", ds4_xinput_only ? "only XInput pads (its virtual pad); the real pad is left to it"
                                                                  : "PlayStation pads left to it (ds4windows_xinput_only = 0)");
     }
+#ifndef _WIN32
+    // #22 (CT-Kirito, Steam Deck): crackles gone with SDL_AUDIO_DRIVER=pulseaudio PULSE_LATENCY_MSEC=60 (a 60 ms server
+    // buffer); default to that unless the player set their own. PipeWire is the fallback where pulse is missing.
+    if (!getenv("SDL_AUDIO_DRIVER")) SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "pulseaudio,pipewire");
+    setenv("PULSE_LATENCY_MSEC", "60", 0);
+#endif
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_AUDIO)) fatal("SDL_Init: %s", SDL_GetError());
     g_window = SDL_CreateWindow("Tokyo Mirage Sessions #FE Encore (TMSRecomp)", (int)lround(1280 * vk::wide_factor()), 720, SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE);  // ultrawide: the picture's shape
     if (!g_window) fatal("SDL_CreateWindow: %s", SDL_GetError());

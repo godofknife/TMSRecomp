@@ -55,8 +55,14 @@ static void feeder() {
                 sqrt(a_game2 / n), sqrt(a_cust2 / n));
             a_bytes = a_bufs = 0, a_peak = 0, a_game2 = a_cust2 = 0;
         }
-        // keep ~2 buffers queued in SDL: wait until what is left drops below one buffer's worth
-        while (g_stream && SDL_GetAudioStreamQueued(g_stream) > (int)size) Sleep(1);
+        // keep ~2 buffers queued in SDL: wait until what is left drops below one buffer's worth, or below one device
+        // pull if the device takes more at a time (#22: SDL_AUDIO_DEVICE_SAMPLE_FRAMES=2048 drained the queue every pull)
+        static const int dev_bytes = [] {
+            SDL_AudioSpec s;
+            int frames = 0;
+            return g_stream && SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(g_stream), &s, &frames) ? frames * 4 : 0;
+        }();
+        while (g_stream && SDL_GetAudioStreamQueued(g_stream) > std::max((int)size, dev_bytes)) Sleep(1);
         if (silent) Sleep(size / 192 / g_speed ? size / 192 / g_speed : 1);  // 48 kHz stereo s16 = 192 B/ms
         {
             std::lock_guard<std::mutex> l(g_au_lock);
@@ -96,7 +102,15 @@ HLE_FN(au_Open, "_ZN2nn5audio19OpenDefaultAudioOutEPNS0_8AudioOutEPNS_2os11Syste
         SDL_AudioSpec spec{SDL_AUDIO_S16LE, 2, 48000};
         g_stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
         if (!g_stream) log("audio: SDL_OpenAudioDeviceStream failed: %s (continuing silent)", SDL_GetError());
-        else SDL_ResumeAudioStreamDevice(g_stream);
+        else {
+            SDL_ResumeAudioStreamDevice(g_stream);
+            SDL_AudioSpec s;
+            int frames = 0;
+            SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(g_stream), &s, &frames);
+            const char* pl = getenv("PULSE_LATENCY_MSEC");
+            log("audio: SDL driver %s, device %d Hz, %d frames per pull, PULSE_LATENCY_MSEC %s", SDL_GetCurrentAudioDriver(),
+                s.freq, frames, pl ? pl : "-");
+        }
         std::thread(feeder).detach();
     });
     log("audio: AudioOut opened (48 kHz, 2 ch, s16)");
