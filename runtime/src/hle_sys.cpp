@@ -610,6 +610,7 @@ HLE_FN(scene_change, "scene_change") {
     uint32_t id = c->r[0];
     const uint32_t lr = c->r[14];
     log("scene: change to %#x (lr %08x)", id, lr);
+    if (id == 0xe && lr == 0x46b9f0) load_watch_begin();  // a map change (not the return from a battle)
     const bool armed = g_retry_armed;
     g_retry_armed = false, g_retry_phase = 0, g_retry_hold = false;
     if (id == 0x25 && armed && lr >= 0x2909c8 && lr < 0x290b20 && !g_retry_data.empty() && g_scene_battle &&
@@ -3449,6 +3450,7 @@ static void lua_print(Cpu* c, const char* tag) {
     static const bool off = getenv("NX_LUA_LOG") && !strcmp(getenv("NX_LUA_LOG"), "0");
     const std::string s = lua_args(c, c->r[0]);
     if (!off) log("[lua%s] %s", tag, s.c_str());
+    if (s.find("[MAP_DEFAULT.lua] initialize") != s.npos) load_watch_end();  // the map is loaded, its script starts
     if (!*tag && !s.compare(0, 27, "[difficultySelect] ACTIVATE")) g_tip_armed = true;
     c->r[0] = 0;
 }

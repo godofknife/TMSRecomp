@@ -525,7 +525,19 @@ static FileH file(uint32_t id, std::shared_ptr<VCpk>* v = nullptr) {
     if (v) *v = it->second.v;
     return it->second.h;
 }
+struct ReadTimer {  // file read counters of the slow load report (kernel.cpp)
+    const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+    const uint32_t size;
+    explicit ReadTimer(uint32_t n) : size(n) { g_rd_busy++; }
+    ~ReadTimer() {
+        const uint64_t us = (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
+        g_rd_busy--, g_rd_n++, g_rd_bytes += size, g_rd_us += us;
+        uint64_t m = g_rd_max_us;
+        while (us > m && !g_rd_max_us.compare_exchange_weak(m, us)) {}
+    }
+};
 static uint32_t do_read(uint32_t id, uint64_t off, uint32_t buf, uint32_t size, uint32_t* got) {
+    ReadTimer rt_(size);
     // debug NX_FS_DELAY_MS=n: each read waits n ms (slow storage: map loads take seconds, #32 swap-during-load race)
     static const int delay = getenv("NX_FS_DELAY_MS") ? atoi(getenv("NX_FS_DELAY_MS")) : 0;
     static const int after = getenv("NX_FS_DELAY_AFTER") ? atoi(getenv("NX_FS_DELAY_AFTER")) : 0;  // seconds from the first read

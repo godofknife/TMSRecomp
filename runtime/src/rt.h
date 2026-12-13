@@ -268,6 +268,7 @@ struct KThread : KObject {
     int prio = 44, core = 0;
     uint64_t id = 0;
     std::atomic<bool> started{false}, exited{false}, ran{false};  // ran: made its first svc
+    std::atomic<uint32_t> in_svc{0};  // svc number in progress (load report), 0 = running guest code
     bool cancel = false;
     // wait state (guarded by the kernel lock)
     std::condition_variable cv;
@@ -279,6 +280,11 @@ struct KThread : KObject {
 };
 KThread* cur();
 void kernel_init();
+// slow map load report (#34, kernel.cpp): a map change started / its map script runs
+void load_watch_begin();
+void load_watch_end();
+extern std::atomic<uint64_t> g_rd_n, g_rd_bytes, g_rd_us, g_rd_max_us, g_watch_faults;  // file reads; Linux write-watch faults
+extern std::atomic<int> g_rd_busy;  // file reads in progress
 uint32_t create_main_thread(uint32_t stack_size, int prio);
 void run_main_thread(uint32_t entry, const uint32_t args[4]);  // runs on the calling host thread
 void svc(Cpu* c, uint32_t imm);

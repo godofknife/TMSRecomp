@@ -130,7 +130,7 @@ void guest_backtrace(const Cpu& c) {
     uint32_t fp = c.r[11];
     for (int i = 0; i < 24 && fp >= 0x00200000 && fp < 0xFFFF0000u && (fp & 3) == 0; i++) {
         Region r = mem_query(fp);
-        if (r.state == MS_FREE) break;
+        if (r.state == MS_FREE || (uint64_t)fp + 8 > (uint64_t)r.addr + r.size) break;
         uint32_t lr = ld32(fp + 4), up = ld32(fp);
         log("  #%-2d %s", i, symbol_at(lr));
         if (up <= fp) break;
