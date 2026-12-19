@@ -1992,7 +1992,7 @@ static void draw_setup(float x, float w) {
 
     section(L"3   EXTRAS (OPTIONAL)", x, y + 6, w);
     y += 46;
-    static const wchar_t* ex[][2] = {{L"English patch", L"Translation and uncensor"}, {L"UHD textures", L"4\u00d7 sharper textures"},
+    static const wchar_t* ex[][2] = {{L"Uncensor patch", L"Encore Restoration"}, {L"UHD textures", L"4\u00d7 sharper textures"},
                                      {L"4K movies", L"Story movies in 4K"}, {L"Battle music", L"Your own .adx tracks"}};
     const float tw = (w - 36) / 4;
     for (int k = 0; k < 4; k++) {
@@ -2070,12 +2070,13 @@ static const Topic k_topics[] = {
       L"Open Setup, pick both files and press Set up game files. It takes 5 to 15 minutes, once.",
       L"Press PLAY. In the game, F1 (or L3 + R3 on a controller) opens the settings menu."},
      L"Already extracted the game (a folder with exefs and romfs)? Pick that folder instead: then no keys are needed."},
-    {L"English patch", L"English patch & uncensor",
+    {L"Uncensor patch", L"Uncensor patch: Encore Restoration",
      L"Fan patches come as .xdelta files, one per game archive. They install as a mod: your game files are never changed. "
-     L"A newer version of a patch replaces the older one by itself.",
-     {L"Open patch page (GameBanana, by Gaprelrose) and download the English set, not the Spanish (espanol) ones. "
-      L"Unzip it, so its .xdelta files sit in one folder. That folder's name becomes the mod's name.",
-      L"Press Install patch and pick that folder. The full English / uncensor patch takes about 20 minutes and up to 9 GB.",
+     L"Installing this one removes an older uncensor patch. Also have the older one (GameBanana 676474)? Install it too: "
+     L"its three extra enemy portraits are added, the rest of it is removed.",
+     {L"Open patch page (GameBanana: TMS Encore Restoration, by EncoderCorner) and download the ZIP. "
+      L"Unzip it.",
+      L"Press Install patch and pick the unzipped folder. It takes a few minutes and about 11 GB.",
       L"Done: the mod is on. The Mods page turns it off and on."},
      L"A mod that already has a romfs folder installs the same way: pick the folder that holds romfs."},
     {L"UHD textures", L"UHD textures",
@@ -2165,7 +2166,7 @@ static void draw_guide(float x, float w) {
         case 1:
             if (idle) bx = button_at(bx, y, L"Install patch\u2026", ID_G_BTN + 1, true, [] { install_patch(); });
             bx = button_at(bx, y, L"Open patch page", ID_G_BTN + 9, false, [] {
-                ShellExecuteW(g_wnd, L"open", L"https://gamebanana.com/mods/676474", nullptr, nullptr, SW_SHOWNORMAL);
+                ShellExecuteW(g_wnd, L"open", L"https://gamebanana.com/mods/751392", nullptr, nullptr, SW_SHOWNORMAL);
             });
             bx = button_at(bx, y, L"Open Mods", ID_G_BTN + 2, false, [] { g_page = 4; scan_mods(); });
             break;
@@ -2487,7 +2488,7 @@ static void draw_page_body() {
             g_rt->DrawLine({mx - 12, c.top + 74}, {mx + 12, c.top + 74}, g_brush, 3);
             g_rt->DrawLine({mx, c.top + 62}, {mx, c.top + 86}, g_brush, 3);
             text(L"No mods installed yet", R(c.left, c.top + 124, w, 34), f_h2, C(0xffffff), DWRITE_TEXT_ALIGNMENT_CENTER);
-            text(L"Install a fan patch, like the English / uncensor patch, from its folder of .xdelta files.",
+            text(L"Install a fan patch, like the uncensor patch, from its folder of .xdelta files.",
                  R(c.left + 60, c.top + 162, w - 120, 24), f_body, C(MUTED), DWRITE_TEXT_ALIGNMENT_CENTER);
             const std::wstring a = ready ? L"Install patch\u2026" : L"Set up the game first", b = L"Open mods folder";
             const float dw = ready ? text_w(L"Dump game files…", f_btn) + 56 : 0;  // third button (loose-file mods)

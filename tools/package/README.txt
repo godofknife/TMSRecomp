@@ -32,7 +32,7 @@ Files
 
 Optional (the launcher's Guide page explains each one and installs it for you)
 - Mods: <data>\mods\<name>\romfs\... replaces game files (LayeredFS style). The program works with or without an
-  English/uncensor patch.
+  uncensor patch.
 - Making mods (no tools of ours needed; restart the game after a change):
   - Game files: put them in <data>/mods/<ModName>/romfs/ at the same path as in <data>/romfs/ (setup extracts the
     game there, so you can copy a file out, change it and put it in your mod). Files you do not ship come from the game.

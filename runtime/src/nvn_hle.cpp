@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <condition_variable>
 #include <deque>
+#include <functional>
 #include <map>
 #include <set>
 #include <unordered_set>
@@ -21,6 +22,7 @@ namespace nvn {
 
 std::mutex g_lock;
 void render_drain();  // below: every queued submit / present has run (no-op on the render thread itself)
+void render_ordered(std::function<void()> fn);  // below: runs fn after everything queued so far, without waiting for it
 static std::unordered_map<uint32_t, std::shared_ptr<void>> g_objs;
 static std::map<uint32_t, uint32_t> g_pool_by_addr;  // pool storage start -> pool guest object
 
@@ -40,8 +42,19 @@ template <class T> T* get(uint32_t guest) {
     h = {gen, guest, it->second.get()};
     return static_cast<T*>(h.p);
 }
+// Queued frames look objects up by guest address, so replacing an object (or one whose queued destroy has not run yet)
+// first drains the queue. A free address needs no wait: no queued frame can mean it. GitHub #34: every create waited for
+// the render thread, which sits in the present for most of a frame where that blocks (Linux, one queue): the loader got
+// about one object per frame and a 2 s map load took 10-56 s.
+static void drain_if_known(uint32_t guest) {
+    {
+        std::lock_guard<std::mutex> l(g_lock);
+        if (!g_objs.count(guest)) return;
+    }
+    render_drain();
+}
 template <class T> T& make(uint32_t guest) {
-    render_drain();  // queued frames look objects up by guest address: they must see the old one
+    drain_if_known(guest);
     auto p = std::make_shared<T>();
     T& r = *p;
     std::lock_guard<std::mutex> l(g_lock);
@@ -51,9 +64,10 @@ template <class T> T& make(uint32_t guest) {
     return r;
 }
 void destroy(uint32_t guest) {
-    render_drain();
-    std::lock_guard<std::mutex> l(g_lock);
-    if (g_objs.erase(guest)) g_obj_gen.fetch_add(1, std::memory_order_acq_rel);
+    render_ordered([guest] {
+        std::lock_guard<std::mutex> l(g_lock);
+        if (g_objs.erase(guest)) g_obj_gen.fetch_add(1, std::memory_order_acq_rel);
+    });
 }
 
 uint64_t Buffer::gpu() const {
@@ -175,22 +189,24 @@ NVN(nvnMemoryPoolInitialize) {  // builder: storage @8, size @0xc, flags @0x10
     p.addr = ld32(b + 8);
     p.size = ld32(b + 0xC);
     p.flags = ld32(b + 0x10);
-    {
+    render_ordered([addr = p.addr, guest = c->r[0]] {  // only the replay looks pools up by address
         std::lock_guard<std::mutex> l(g_lock);
-        g_pool_by_addr[p.addr] = c->r[0];
+        g_pool_by_addr[addr] = guest;
         g_pool_gen++;
-    }
+    });
     LOGV("nvn pool %08x: %08x+%x flags %x", c->r[0], p.addr, p.size, p.flags);
     c->r[0] = 1;
 }
 NVN(nvnMemoryPoolFinalize) {
-    render_drain();
-    if (Pool* p = get<Pool>(c->r[0])) {
-        std::lock_guard<std::mutex> l(g_lock);
-        g_pool_by_addr.erase(p->addr);
-        g_pool_gen++;
-    }
-    destroy(c->r[0]);
+    const uint32_t guest = c->r[0];
+    render_ordered([guest] {
+        if (Pool* p = get<Pool>(guest)) {
+            std::lock_guard<std::mutex> l(g_lock);
+            g_pool_by_addr.erase(p->addr);
+            g_pool_gen++;
+        }
+    });
+    destroy(guest);
 }
 NVN(nvnMemoryPoolMap) { Pool* p = get<Pool>(c->r[0]); c->r[0] = p ? p->addr : 0; }
 NVN(nvnMemoryPoolGetBufferAddress) { Pool* p = get<Pool>(c->r[0]); ret64(c, p ? p->addr : 0); }
@@ -230,7 +246,7 @@ NVN(nvnTextureBuilderGetStorageClass) { c->r[0] = 0x100; }
 NVN(nvnTextureBuilderGetRawStorageClass) { c->r[0] = 1; }
 NVN(nvnTextureInitialize) {
     uint32_t t = c->r[0], b = c->r[1];
-    render_drain();
+    drain_if_known(t);
     backend_texture_finalized(get<Texture>(t));  // initialized again without a finalize
     Texture& x = make<Texture>(t);
     x.guest = t;
@@ -261,9 +277,9 @@ NVN(nvnTextureInitialize) {
     c->r[0] = 1;
 }
 NVN(nvnTextureFinalize) {
-    render_drain();
-    backend_texture_finalized(get<Texture>(c->r[0]));
-    destroy(c->r[0]);
+    const uint32_t t = c->r[0];
+    render_ordered([t] { backend_texture_finalized(get<Texture>(t)); });
+    destroy(t);
 }
 #define TEX_GET(name, field) NVN(name) { Texture* t = get<Texture>(c->r[0]); c->r[0] = t ? t->field : 0; }
 TEX_GET(nvnTextureGetWidth, width)
@@ -305,17 +321,19 @@ NVN(nvnTexturePoolRegisterTexture) {  // (pool, id, texture, view)
     TexPoolEntry e;
     e.tex = c->r[2];
     if (c->r[3]) e.view.assign((uint8_t*)GPTR(c->r[3]), (uint8_t*)GPTR(c->r[3]) + 0x24);
-    render_drain();  // queued frames resolve pool ids when they are replayed
-    std::lock_guard<std::mutex> l(g_lock);
-    g_tex_pools[c->r[0]][c->r[1]] = std::move(e);
+    render_ordered([pool = c->r[0], id = c->r[1], e = std::move(e)] {  // queued frames resolve pool ids when they are replayed
+        std::lock_guard<std::mutex> l(g_lock);
+        g_tex_pools[pool][id] = e;
+    });
 }
 NVN(nvnTexturePoolRegisterImage) {
     TexPoolEntry e;
     e.tex = c->r[2];
     if (c->r[3]) e.view.assign((uint8_t*)GPTR(c->r[3]), (uint8_t*)GPTR(c->r[3]) + 0x24);
-    render_drain();  // queued frames resolve pool ids when they are replayed
-    std::lock_guard<std::mutex> l(g_lock);
-    g_tex_pools[c->r[0]][c->r[1]] = std::move(e);
+    render_ordered([pool = c->r[0], id = c->r[1], e = std::move(e)] {  // queued frames resolve pool ids when they are replayed
+        std::lock_guard<std::mutex> l(g_lock);
+        g_tex_pools[pool][id] = e;
+    });
 }
 namespace nvn {
 bool pool_texture(uint32_t pool, uint32_t id, Texture** tex, TexView* view) {
@@ -359,16 +377,18 @@ NVN(nvnSamplerPoolInitialize) {  // (pool object, memory pool, offset, count): k
 }
 NVN(nvnSamplerPoolRegisterSampler) {  // (pool, id, sampler)
     Sampler* s = get<Sampler>(c->r[2]);
-    render_drain();
-    std::lock_guard<std::mutex> l(g_lock);
-    g_smp_pools[c->r[0]][c->r[1]] = s ? *s : Sampler{};
+    render_ordered([pool = c->r[0], id = c->r[1], v = s ? *s : Sampler{}] {
+        std::lock_guard<std::mutex> l(g_lock);
+        g_smp_pools[pool][id] = v;
+    });
 }
 NVN(nvnSamplerPoolRegisterSamplerBuilder) {  // (pool, id, builder)
     Sampler s;
     memcpy(s.words, GPTR(c->r[2]), sizeof s.words);
-    render_drain();
-    std::lock_guard<std::mutex> l(g_lock);
-    g_smp_pools[c->r[0]][c->r[1]] = s;
+    render_ordered([pool = c->r[0], id = c->r[1], s] {
+        std::lock_guard<std::mutex> l(g_lock);
+        g_smp_pools[pool][id] = s;
+    });
 }
 NVN(nvnSamplerInitialize) {
     Sampler& s = make<Sampler>(c->r[0]);
@@ -380,17 +400,18 @@ NVN(nvnSamplerSetDebugLabel) {}
 
 // -------------------------------------------------------------------------------------------- programs
 NVN(nvnProgramSetShaders) {  // (program, count, NVNshaderData[] {u64 data gpu address, u32 control, pad})
-    render_drain();
-    Program* p = get<Program>(c->r[0]);
-    if (!p) p = &make<Program>(c->r[0]);
+    // the game sets program objects again without a finalize, hundreds per load: the change is a job (only the replay reads it)
+    Program np{}, *p = &np;
     uint32_t n = c->r[1], arr = c->r[2];
-    p->mask = 0;
     for (uint32_t i = 0; i < n && i < 6; i++) {
         p->stages[i].code = ld64(arr + 16 * i);
         p->stages[i].control = ld32(arr + 16 * i + 8);
         p->mask |= 1u << i;
     }
-    p->host = nullptr;
+    render_ordered([guest = c->r[0], np] {
+        Program* q = get<Program>(guest);
+        (q ? *q : make<Program>(guest)) = np;
+    });
     LOGV("nvn program %08x: %u stages", c->r[0], n);
     static int dumped = 0;
     if (getenv("NX_DUMP_SHADER") && dumped++ < 3)
@@ -749,8 +770,9 @@ void nvn::sync_mark(uint32_t sync, uint64_t serial) {  // vk_replay.cpp: Command
 // earlier (measured s81: 2 nvnSyncWait, 1 submit, 1 nvnQueueFenceSync, 1 present per frame, in that order), so its
 // per-frame memory is double-buffered. Rules that keep the old order of effects:
 //  - a sync whose fence is still queued is not signaled: nvnSyncWait first waits for that job;
-//  - anything that changes what a queued frame looks up by guest address (object create / destroy, pool registration,
-//    program shaders, WriteTexels, QueueFinish) first waits until the queue is empty (render_drain);
+//  - what a queued frame looks up by guest address changes in queue order: object destroys and pool registrations are
+//    and program shaders are jobs themselves (render_ordered); replacing an existing object, WriteTexels and QueueFinish
+//    first wait until the queue is empty (render_drain);
 //  - the game is at most one frame ahead: a present waits until the previous present has run;
 //  - the UI clock a frame's sprites are smoothed with is the one at its submit, not at its replay.
 // At fps 30 and with NX_ASYNC_REPLAY=0 every job runs at once on the calling thread, as before (60 joined in s116).
@@ -758,12 +780,13 @@ namespace nvn {
 uint32_t g_replay_ui_tick = 0;  // vk_replay.cpp ui_sprite_smooth: the UI clock of the frame being replayed
 float g_replay_ui_frac = 1;
 struct Job {
-    enum Kind { SUBMIT, FENCE, PRESENT } kind;
+    enum Kind { SUBMIT, FENCE, PRESENT, CALL } kind;
     std::vector<std::shared_ptr<const std::vector<Cmd>>> keep;  // SUBMIT: the lists, alive until replayed
     uint32_t sync = 0;       // FENCE: guest sync object
     Texture* tex = nullptr;  // PRESENT
     uint32_t ui_tick = 0;
     float ui_frac = 1;
+    std::function<void()> fn;  // CALL
 };
 static std::mutex g_rq_lock;
 static std::condition_variable g_rq_cv, g_rq_done_cv;
@@ -780,7 +803,8 @@ static void job_run(Job& j) {
         backend_submit(lists);
     } else if (j.kind == Job::FENCE) {
         if (SyncObj* s = get<SyncObj>(j.sync)) s->serial = vk::gpu_last_submitted();
-    } else backend_present(j.tex);
+    } else if (j.kind == Job::CALL) j.fn();
+    else backend_present(j.tex);
 }
 static bool render_async() {
     // NX_ASYNC_REPLAY: 0 off, 1 (default) every rate but 30, 2 every rate. s116: on at 60 too (Augs, i5-8500: the city
@@ -843,6 +867,11 @@ static uint64_t job_queue(Job&& j) {  // returns the job id (0: ran at once)
     const uint64_t id = g_rq_enq.fetch_add(1, std::memory_order_release) + 1;
     g_rq_cv.notify_one();
     return id;
+}
+void render_ordered(std::function<void()> fn) {
+    Job j{Job::CALL};
+    j.fn = std::move(fn);
+    job_queue(std::move(j));
 }
 }  // namespace nvn
 NVN(nvnCommandBufferFenceSync) {  // (cmd, sync, condition, flags)

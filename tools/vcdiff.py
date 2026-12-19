@@ -1,10 +1,12 @@
-"""VCDIFF (RFC 3284) decoder for xdelta3 / Delta Patcher patches without secondary compression.
+"""VCDIFF (RFC 3284) decoder for xdelta3 / Delta Patcher patches, plain or with LZMA secondary compression.
 
 Usage:
     python tools/vcdiff.py <source file> <patch.xdelta> <output file>
 
 Checks the xdelta3 per-window Adler-32, so a patch made for another game version fails instead of writing a bad file.
 """
+import lzma
+import mmap
 import struct
 import sys
 import zlib
@@ -113,6 +115,21 @@ def decode_window(src_seg, data, inst, addr, tlen):
     return out
 
 
+def section(raw, dec):
+    """One section of a window; dec = its LZMA stream when this section is compressed, else None."""
+    if dec is None:
+        return raw
+    r = Reader(raw)
+    size = r.int()
+    try:
+        out = dec.decompress(raw[r.pos:])
+    except (lzma.LZMAError, EOFError) as e:
+        raise ValueError("damaged patch file (%s)" % e)
+    if len(out) != size:
+        raise ValueError("compressed section: %d bytes, expected %d" % (len(out), size))
+    return out
+
+
 def apply(src_path, patch_path, out_path, progress=True):
     with open(patch_path, "rb") as f:
         p = f.read()
@@ -120,14 +137,21 @@ def apply(src_path, patch_path, out_path, progress=True):
         raise ValueError("not a VCDIFF file")
     r = Reader(p, 4)
     hdr = r.byte()
+    lz = None
     if hdr & 1:
-        raise ValueError("secondary compression not supported (id %d)" % r.byte())
+        sec = r.byte()
+        if sec != 2:  # 1 = DJW, 16 = FGK
+            raise ValueError("secondary compression not supported (id %d)" % sec)
+        # xdelta3 keeps one xz stream per section kind (data, inst, addr) across all windows
+        lz = [lzma.LZMADecompressor(lzma.FORMAT_XZ) for _ in range(3)]
     if hdr & 2:
         raise ValueError("custom code table not supported")
     if hdr & 4:
         r.take(r.int())
     windows = 0
     with open(src_path, "rb") as src, open(out_path, "wb") as out:
+        # mapped, not read: a patch made with a big source window (xdelta3 -B) names up to 1 GB of source per window
+        src_map = memoryview(mmap.mmap(src.fileno(), 0, access=mmap.ACCESS_READ))
         while r.pos < len(p):
             win = r.byte()
             src_seg = b""
@@ -136,17 +160,17 @@ def apply(src_path, patch_path, out_path, progress=True):
                     raise ValueError("VCD_TARGET windows not supported")
                 slen = r.int()
                 spos = r.int()
-                src.seek(spos)
-                src_seg = src.read(slen)
+                src_seg = src_map[spos:spos + slen]
                 if len(src_seg) != slen:
                     raise ValueError("source file too short (wrong file or version)")
             r.int()  # length of the delta encoding
             tlen = r.int()
-            if r.byte():
-                raise ValueError("compressed sections not supported")
+            comp = r.byte()  # bit 0 data, 1 inst, 2 addr: that section is compressed
+            if comp and (not lz or comp > 7):
+                raise ValueError("bad section compression flags %d" % comp)
             dl, il, al = r.int(), r.int(), r.int()
             want = struct.unpack(">I", r.take(4))[0] if win & 4 else None
-            data, inst, addr = r.take(dl), r.take(il), r.take(al)
+            data, inst, addr = (section(r.take(n), lz[k] if comp >> k & 1 else None) for k, n in enumerate((dl, il, al)))
             w = decode_window(src_seg, data, inst, addr, tlen)
             if want is not None and zlib.adler32(w) != want:
                 raise ValueError("checksum mismatch in window %d: the source file is not the one this patch was made for"
@@ -168,6 +192,7 @@ def selftest():
     addr = bytes([0, 3])  # mode 0 absolute: 0 (source), 3 (= target start)
     w = decode_window(src, data, inst, addr, 14)
     assert bytes(w) == b"abcXYZabcXYZzz", w
+    assert section(bytes([4]) + lzma.compress(data), lzma.LZMADecompressor()) == data
 
 
 if __name__ == "__main__":

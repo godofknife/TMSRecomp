@@ -219,11 +219,19 @@ def get_icon(nstool, keys, tmp, ncas, data, tik=()):
 def install_mod(src, data):
     """A mod folder: .xdelta patches against the game's .cpk files (pack_000_map ... .xdelta, the usual Switch patch
     layout) -> <data>\\mods\\<folder name>\\romfs\\Pack\\<cpk>; or a folder that already holds romfs\\ -> copied."""
-    name = os.path.basename(os.path.normpath(src))
+    src = os.path.normpath(src)
+    # GameBanana 751392 (#35) keeps its .xdelta files in patches\: take the mod's folder or that one, named after the mod
+    sub = os.path.join(src, "patches")
+    if os.path.isdir(sub) and not any(n.lower() == "romfs" or n.lower().endswith(".xdelta") for n in os.listdir(src)):
+        src = sub
+    name = os.path.basename(src)
+    if name.lower() == "patches":
+        name = os.path.basename(os.path.dirname(src)) or name
     dst = os.path.join(data, "mods", name)
     if os.path.isdir(os.path.join(src, "romfs")):
         say("STEP", 1, 1, f"Copying mod {name}")
         shutil.copytree(os.path.join(src, "romfs"), os.path.join(dst, "romfs"), dirs_exist_ok=True)
+        merge_patches(data, name)
         return
     pack = os.path.join(data, "romfs", "Pack")
     cpks = sorted((n[:-4] for n in os.listdir(pack) if n.endswith(".cpk")), key=len, reverse=True)
@@ -253,19 +261,74 @@ def install_mod(src, data):
                 os.remove(out + ".part")
             fail(f"{p}: {e}")
         os.replace(out + ".part", out)
-    # A newer version of a patch replaces the older one (user 11-24): other mods that are nothing but patched archives,
-    # all of them archives this install just wrote, are deleted. Mods with anything else (textures, other files) stay.
-    mine = {c.lower() + ".cpk" for _, c in plan}
+    merge_patches(data, name)
+
+
+# Uncensored files only the older uncensor patch (GameBanana 676474) has and Encore Restoration v16 (751392) lacks:
+# the enemy library portraits (#35, 12-17; every other file only the old patch changes is style, or v16 has its own).
+MERGE_FILES = {"pack_080_interface": ["Interface/_US/common/catalog_chara/catalog_chara%d.gtx" % n for n in (127, 128, 129)]}
+MERGED = "zz-merged-uncensor"  # a loose-file mod (mods/<name>/cpk/<pack>/<path>), applied on top of the kept patch
+
+
+def merge_patches(data, new):
+    """Patches are whole archives and per archive only one mod is used, so two of them never combine.
+    1. A newer version of a patch replaces the older one (user 11-24): other mods that are nothing but patched archives,
+       all of them archives this install just wrote, are deleted. Mods with anything else (textures, other files) stay.
+    2. Before that, MERGE_FILES the deleted one changed and the new one leaves as the game has them are copied into the
+       loose-file mod MERGED (#35, user 12-18: v16 plus the old patch's portraits, both downloaded by the player).
+    3. The other way round (the old patch installed after v16): it gives its MERGE_FILES the same way and is deleted,
+       but only when it gave at least one (a translation patch installed after v16 stays, as before)."""
     mods = os.path.join(data, "mods")
-    for other in sorted(os.listdir(mods)):
-        od = os.path.join(mods, other)
-        if other == name or not os.path.isdir(od):
+    patch = {}  # mod -> its archive names (lower case, no .cpk)
+    for m in sorted(os.listdir(mods)):
+        md = os.path.join(mods, m)
+        if not os.path.isdir(md):
             continue
-        files = [os.path.relpath(os.path.join(r, n), od).lower() for r, _, ns in os.walk(od) for n in ns]
-        packed = {os.path.basename(f) for f in files if os.path.dirname(f) == os.path.join("romfs", "pack")}
-        if files and len(packed) == len(files) and packed <= mine:
+        files = [os.path.relpath(os.path.join(r, n), md).lower() for r, _, ns in os.walk(md) for n in ns]
+        packed = {os.path.basename(f)[:-4] for f in files if os.path.dirname(f) == os.path.join("romfs", "pack") and f.endswith(".cpk")}
+        if files and len(packed) == len(files):
+            patch[m] = packed
+    if new not in patch:
+        return
+    sys.path.insert(0, TOOLS)
+    from cpk import Cpk
+
+    def read(path, inner):
+        if not os.path.exists(path):
+            return None
+        c = Cpk(path)
+        r = next((r for r in c.files if c.path(r).lower() == inner.lower()), None)
+        return c.read(r) if r else None
+
+    def give(src, keep):  # MERGE_FILES src changed and keep did not -> MERGED; how many
+        n = 0
+        for cpk, inners in MERGE_FILES.items():
+            if cpk not in patch[src] or cpk not in patch[keep]:
+                continue
+            for inner in inners:
+                game = read(os.path.join(data, "romfs", "Pack", cpk + ".cpk"), inner)
+                kept = read(os.path.join(mods, keep, "romfs", "Pack", cpk + ".cpk"), inner)
+                old = read(os.path.join(mods, src, "romfs", "Pack", cpk + ".cpk"), inner)
+                if game is None or old is None or old == game or kept != game:
+                    continue  # nothing to add, or the kept patch has its own version
+                out = os.path.join(mods, MERGED, "cpk", cpk, *inner.split("/"))
+                os.makedirs(os.path.dirname(out), exist_ok=True)
+                with open(out, "wb") as f:  # stored uncompressed, as loose files must be
+                    f.write(old)
+                say("merge:", src, inner, "->", MERGED)
+                n += 1
+        return n
+
+    for other in sorted(patch):
+        if other != new and patch[other] <= patch[new]:
+            give(other, new)
             say("STEP", 1, 1, f"Removing the older patch {other}")
-            shutil.rmtree(od)
+            shutil.rmtree(os.path.join(mods, other))
+    for keep in sorted(patch):
+        if keep != new and os.path.isdir(os.path.join(mods, keep)) and patch[new] < patch[keep] and give(new, keep):
+            say("STEP", 1, 1, f"Added the extra uncensored files of {new} to {keep} (mods\\{MERGED}); removing {new}")
+            shutil.rmtree(os.path.join(mods, new))
+            return
 
 
 def install_zip(z, data):

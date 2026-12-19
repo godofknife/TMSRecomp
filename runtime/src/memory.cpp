@@ -51,6 +51,7 @@ bool mem_fault(void* host_addr) {  // SIGSEGV handler (main.cpp): true = a watch
     // dirty first, then writable: a concurrent mem_written either sees the dirty mark or re-arms after us (the next
     // write then faults again and lands here). mprotect is async-signal-safe.
     g_pages[pg].store(PG_DIRTY);
+    g_watch_faults.fetch_add(1, std::memory_order_relaxed);
     mprotect((void*)(GUEST_BASE + (pg << 12)), 0x1000, PROT_READ | PROT_WRITE);
     return true;
 }

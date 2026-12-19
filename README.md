@@ -40,7 +40,7 @@ into an ordinary Windows x64 program, and its graphics run on Vulkan. There is n
 > your own discretion.
 
 > [!WARNING]
-> **v0.2.7 beta.** It is tested up to chapter 3 with
+> **v0.2.8 beta.** It is tested up to chapter 3 with
 > saving and loading, on NVIDIA RTX and AMD Radeon (desktop and handheld), a GeForce 920MX laptop and Steam Deck.
 > **Anything after that is unknown territory**, as are Intel GPUs and other Linux PCs: bug reports are very welcome.
 
@@ -63,11 +63,11 @@ Sessions #FE Encore and all related names, characters and assets are trademarks 
 ## Contents
 
 - [Features](#features)
-- [What's new in v0.2.7](#whats-new-in-v027)
+- [What's new in v0.2.8](#whats-new-in-v028)
 - [Requirements](#requirements)
 - [Installing and playing](#installing-and-playing)
 - [Updating](#updating)
-- [Extras: English patch, UHD textures, 4K movies, your own music](#extras)
+- [Extras: uncensor patch, UHD textures, 4K movies, your own music](#extras)
 - [Controls](#controls)
 - [Settings](#settings)
 - [Saves (and emulator saves)](#saves)
@@ -166,7 +166,20 @@ Sessions #FE Encore and all related names, characters and assets are trademarks 
 - Copy system info and open the last log for bug reports.
 - The window icon and the Play page picture come from your own game (the NSP's icon and your title screen).
 
-## What's new in v0.2.7
+## What's new in v0.2.8
+
+- **Fixed (issues #34 and #31, thanks Anon7899):** random 17–56 s map loads on Linux / Steam Deck. Creating or
+  destroying graphics objects waited for the render thread on every object; they are now queued in order, restoring
+  normal 1–3 s loads.
+- **Fixed (issue #35, thanks Tathagata-0):** Encore Restoration (GameBanana 751392) now installs via **Install patch…**
+  (added LZMA xdelta patch support and real per-language mod text support). Installing both Encore Restoration (751392)
+  and the older uncensor patch (676474) in either order now automatically merges the 3 missing enemy portraits into
+  `mods\zz-merged-uncensor` and removes the older patch.
+- **Guide updated:** README and launcher Guide now recommend Encore Restoration (751392) with step-by-step full uncensor
+  merge instructions.
+- No game code change: after **Update**, no `game.dll` rebuild is needed.
+
+### v0.2.7
 
 - **Fixed:** a rare crash when entering the Fortuna office from Bloom Palace (issues #32 and #33, thanks Anon7899).
   Some textures on the field characters change every few seconds. The game could do that on a character model that
@@ -207,7 +220,7 @@ Sessions #FE Encore and all related names, characters and assets are trademarks 
 - **Faster boot on some PCs:** Vulkan device-fault reporting is now off by default (a 920MX took 30 s to load at boot,
   now 7 s). `device_fault = 1` turns it back on for crash reports.
 - **Linux audio:** PulseAudio is now the default with a bigger buffer, against crackles on Steam Deck (issue #22).
-- The launcher's Guide has an **Open patch page** button for the English patch & uncensor (GameBanana 676474).
+- The launcher's Guide has an **Open patch page** button for the uncensor patch, Encore Restoration (GameBanana 751392).
 
 ### v0.2.2
 
@@ -298,10 +311,28 @@ pick the file you downloaded.
 
 | Extra | What it does | Where to get it |
 |---|---|---|
-| English patch & uncensor | English voices and uncensored outfits / art (community patches) | [GameBanana mod 676474](https://gamebanana.com/mods/676474) by Gaprelrose: download the **English** set, not the Spanish (espanol) ones; the Guide's **Open patch page** opens it too |
-| UHD textures | AI-upscaled textures, 4x (`TMSRecomp-UHD` ZIP) | link in the release notes |
+| Uncensor patch (recommended): Encore Restoration | Wii U costumes, gravure story scenes, movies and the Japanese hot-spring episodes, with Japanese voices and English or Japanese text (community patch) | [GameBanana mod 751392](https://gamebanana.com/mods/751392) by EncoderCorner: unzip it, then **Install patch…** and pick its folder (about 11 GB). Needs TMSRecomp v0.2.8 or newer; the Guide's **Open patch page** opens it too |
+| Older uncensor patch (optional, for 3 extra portraits) | Supplies the 3 enemy portraits (`catalog_chara127-129`) not in Encore Restoration, or works alone as an alternative (community patch) | [GameBanana mod 676474](https://gamebanana.com/mods/676474) by Gaprelrose: download the **English** set, not the Spanish (espanol) ones |
+| UHD textures | AI-upscaled textures, 4x (`TMSRecomp-UHD` ZIP) | link in the release notes (install with launcher **Install ZIP…**) |
 | 4K movies | 4K story movies and camp menu backgrounds (`TMSRecomp-MovieHD` ZIP) | link in the release notes |
 | Your own battle music | random battle tracks from your own `.adx` files (for example a Persona 5 Royal music mod) | your own files |
+
+### Full uncensor install (step by step, v0.2.8+)
+
+Encore Restoration alone covers ~99% of uncensored content. To get 100% (including the 3 missing enemy portraits),
+install **both** patches in either order; the launcher merges them automatically (TMSRecomp never ships either mod):
+
+1. Download and unzip [Encore Restoration (751392)](https://gamebanana.com/mods/751392).
+2. In the launcher, open **Guide → Uncensor patch → Install patch…** and pick the extracted `TMS-Encore-Restoration` folder.
+3. *(Optional, for the 3 remaining enemy portraits)* Download and unzip the [older uncensor patch (676474, English set)](https://gamebanana.com/mods/676474).
+4. Click **Install patch…** again and pick that folder. The installer copies the 3 portraits into `mods\zz-merged-uncensor` and removes the older patch automatically.
+5. Check the launcher's **Mods** page: you should see `TMS-Encore-Restoration` and `zz-merged-uncensor` enabled.
+
+> [!NOTE]
+> **UHD textures with Encore Restoration (v16):** The base `TMSRecomp-UHD` pack does not include upscales for textures
+> added or modified by Encore Restoration (we do not redistribute upscales of third-party mod art). Those textures
+> automatically fall back to their original resolution with no issues. If you want UHD textures for v16's art, you can
+> dump and upscale them locally (see **Mods → Textures** below) or ask the mod author on GameBanana.
 
 Installing a newer version of an extra replaces the older one: an updated patch removes the old patch mod (mods with
 other content stay), and a new UHD / MovieHD ZIP removes files the old pack had and the new one does not. Every extra
@@ -366,7 +397,7 @@ stored in `settings.ini` next to `tms.exe` as `key = value`; any key can also be
 | `map_reveal` | 0 (default), 1 | reveal dungeon maps |
 | `ng_plus_requests` | 0 (default), 1 | the two New Game+ requests (49, 50) also in a fresh game |
 | `field_costume` | 0 (default), 1 | overworld costume |
-| `language` | en (default), ja, fr, zh-Hans, zh-Hant | game text and menus (voices stay; the Uncensored mod's text is English only, so with another language its text changes are left out) |
+| `language` | en (default), ja, fr, zh-Hans, zh-Hant | game text and menus (voices stay; a mod with English text only, like the Uncensored mod, keeps its other changes but not its text in another language) |
 | `all_difficulties` | 0 (default), 1 | Friendly / Lunatic unlocked, full difficulty range in Settings |
 | `battle_retry` | 0 (default), 1 | retry lost battles |
 | `autosave` | 0 (default), 1 | save to slot 20 after battles |

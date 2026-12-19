@@ -69,6 +69,7 @@ struct Dir { std::vector<fs::directory_entry> ents; size_t pos = 0; };
 static std::unordered_map<uint32_t, Dir> g_dirs;
 static uint32_t g_next = 1;
 
+static bool english_only(const fs::path& message_cpk);  // below
 static bool host_path(uint32_t gpath, fs::path& out) {
     std::string p = gstr(gpath);
     size_t colon = p.find(':');
@@ -81,16 +82,18 @@ static bool host_path(uint32_t gpath, fs::path& out) {
     fs::path rel = fs::u8path(rest);
     std::error_code ec;
     // Language option (s116): the Uncensored mod's pack_031_message.cpk holds its English text in all five language
-    // folders (JP_Japanese, EUfr, CNzh, TWzh = USen copies), so with another language the base pack wins.
+    // folders (JP_Japanese, EUfr, CNzh, TWzh = USen copies), so with another language the next pack wins. A mod with
+    // real text per language (TMS Encore Restoration, #35) keeps its pack.
     static const bool non_en = strcmp(rt::language(), "en-US") != 0;
-    const size_t mods = non_en && rest == "Pack/pack_031_message.cpk" ? 0 : it->second.size() - 1;
+    const bool text = non_en && rest == "Pack/pack_031_message.cpk";
+    const size_t mods = it->second.size() - 1;
 #ifdef _WIN32
     for (size_t i = 0; i < mods; i++)
-        if (fs::is_regular_file(it->second[i] / rel, ec)) { out = it->second[i] / rel; return true; }
+        if (fs::path q = it->second[i] / rel; fs::is_regular_file(q, ec) && !(text && english_only(q))) { out = q; return true; }
     out = it->second.back() / rel;
 #else
     for (size_t i = 0; i < mods; i++)
-        if (fs::path q = ci_path(it->second[i], rel); fs::is_regular_file(q, ec)) { out = q; return true; }
+        if (fs::path q = ci_path(it->second[i], rel); fs::is_regular_file(q, ec) && !(text && english_only(q))) { out = q; return true; }
     out = ci_path(it->second.back(), rel);
 #endif
     return true;
@@ -208,6 +211,47 @@ struct Utf {
 static std::string lower(std::string s) {
     for (char& ch : s) ch = (char)tolower((unsigned char)ch);
     return s;
+}
+static bool read_toc(FileH h, std::vector<uint8_t>& toc, Utf& tu) {  // tu points into toc
+    std::vector<uint8_t> head(0x800);
+    Utf hu;
+    auto hc = [&](const char* n) -> uint64_t { const Utf::Col* c = hu.col(n); return c && c->st == 0x50 ? hu.get(0, c) : 0; };
+    if (h == k_bad_file || !pread_all(h, 0, head.data(), head.size()) || memcmp(head.data(), "CPK ", 4) ||
+        !hu.parse(head.data() + 0x10, head.size() - 0x10)) return false;
+    toc.resize(hc("TocSize"));
+    return hc("TocOffset") && toc.size() > 0x10 && pread_all(h, hc("TocOffset"), toc.data(), toc.size()) &&
+           tu.parse(toc.data() + 0x10, toc.size() - 0x10);
+}
+// Does a mod's message pack hold the English text in the Japanese folder too (every file as large as its USen twin)?
+// No Japanese folder or an unreadable pack counts as English only. Called under g_fs_lock.
+static bool english_only(const fs::path& message_cpk) {
+    static std::map<fs::path, bool> known;
+    auto [it, fresh] = known.try_emplace(message_cpk, true);
+    if (!fresh) return it->second;
+    FileH h = open_ro(message_cpk);
+    std::vector<uint8_t> toc;
+    Utf tu;
+    if (read_toc(h, toc, tu)) {
+        const Utf::Col *cdir = tu.col("DirName"), *cname = tu.col("FileName"), *ces = tu.col("ExtractSize");
+        std::map<std::string, uint64_t> us, jp;  // path without the language folder -> size
+        if (cdir && cname && ces && cdir->st == 0x50 && cname->st == 0x50 && ces->st == 0x50)
+            for (uint32_t r = 0; r < tu.nrows; r++) {
+                std::string d = tu.str((uint32_t)tu.get(r, cdir)) + "/";
+                const std::string name = tu.str((uint32_t)tu.get(r, cname));
+                if (size_t k = d.find("/USen/"); k != std::string::npos) us[d.substr(k + 6) + name] = tu.get(r, ces);
+                else if (k = d.find("/JP_Japanese/"); k != std::string::npos) jp[d.substr(k + 13) + name] = tu.get(r, ces);
+            }
+        it->second = jp.empty() || us == jp;  // empty: the Spanish mod ships only USen
+    }
+    if (h != k_bad_file)
+#ifdef _WIN32
+        CloseHandle(h);
+#else
+        close(h);
+#endif
+    log("fs: mod text %s: %s", message_cpk.parent_path().parent_path().parent_path().filename().string().c_str(),
+        it->second ? "English only, not used in this language" : "has this language");
+    return it->second;
 }
 // enabled mod folders with cpk/<pack> (sorted: earlier names win, as for romfs)
 static std::vector<fs::path> loose_dirs(const std::string& pack) {
@@ -377,12 +421,9 @@ bool rt::pack_file(const std::string& pack, const std::string& inner, std::vecto
     Pack& p = it->second;
     if (fresh) {
         p.h = open_ro(fs::path(g_data_dir) / "romfs" / "Pack" / (pack + ".cpk"));
-        std::vector<uint8_t> head(0x800), toc;
-        Utf hu, tu;
-        auto hc = [&](const char* n) -> uint64_t { const Utf::Col* c = hu.col(n); return c && c->st == 0x50 ? hu.get(0, c) : 0; };
-        bool ok = p.h != k_bad_file && pread_all(p.h, 0, head.data(), head.size()) && !memcmp(head.data(), "CPK ", 4) &&
-                  hu.parse(head.data() + 0x10, head.size() - 0x10);
-        if (ok) toc.resize(hc("TocSize")), ok = hc("TocOffset") && toc.size() > 0x10 && pread_all(p.h, hc("TocOffset"), toc.data(), toc.size()) && tu.parse(toc.data() + 0x10, toc.size() - 0x10);
+        std::vector<uint8_t> toc;
+        Utf tu;
+        const bool ok = read_toc(p.h, toc, tu);
         const Utf::Col *cdir = ok ? tu.col("DirName") : nullptr, *cname = ok ? tu.col("FileName") : nullptr, *cfs = ok ? tu.col("FileSize") : nullptr,
                        *ces = ok ? tu.col("ExtractSize") : nullptr, *coff = ok ? tu.col("FileOffset") : nullptr;
         if (!ok || !cname || !cfs || !ces || !coff) { log("fs: %s.cpk: no readable file table", pack.c_str()); return false; }
@@ -525,7 +566,19 @@ static FileH file(uint32_t id, std::shared_ptr<VCpk>* v = nullptr) {
     if (v) *v = it->second.v;
     return it->second.h;
 }
+struct ReadTimer {  // file read counters of the slow load report (kernel.cpp)
+    const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+    const uint32_t size;
+    explicit ReadTimer(uint32_t n) : size(n) { g_rd_busy++; }
+    ~ReadTimer() {
+        const uint64_t us = (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
+        g_rd_busy--, g_rd_n++, g_rd_bytes += size, g_rd_us += us;
+        uint64_t m = g_rd_max_us;
+        while (us > m && !g_rd_max_us.compare_exchange_weak(m, us)) {}
+    }
+};
 static uint32_t do_read(uint32_t id, uint64_t off, uint32_t buf, uint32_t size, uint32_t* got) {
+    ReadTimer rt_(size);
     // debug NX_FS_DELAY_MS=n: each read waits n ms (slow storage: map loads take seconds, #32 swap-during-load race)
     static const int delay = getenv("NX_FS_DELAY_MS") ? atoi(getenv("NX_FS_DELAY_MS")) : 0;
     static const int after = getenv("NX_FS_DELAY_AFTER") ? atoi(getenv("NX_FS_DELAY_AFTER")) : 0;  // seconds from the first read

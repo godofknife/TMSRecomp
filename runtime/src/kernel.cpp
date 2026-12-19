@@ -243,7 +243,9 @@ void svc(Cpu* c, uint32_t imm) {
     if (t_cur) t_cur->ran = true;
     uint32_t in[5];
     memcpy(in, c->r, sizeof in);
+    if (t_cur) t_cur->in_svc = imm;
     svc_impl(c, imm);
+    if (t_cur) t_cur->in_svc = 0;
     LOGV("svc %02x(%08x %08x %08x %08x %08x) -> %x %08x %08x  lr %s", imm, in[0], in[1], in[2], in[3], in[4], c->r[0],
          c->r[1], c->r[2], symbol_at(c->r[14]));
 }
@@ -591,6 +593,59 @@ static void svc_impl(Cpu* c, uint32_t imm) {
 
 void guest_backtrace(const Cpu& c);
 
+static void dump_threads() {  // log where every guest thread is
+    std::vector<std::shared_ptr<KObject>> ts;  // keeps the threads alive while they are read
+    {
+        std::lock_guard<std::mutex> l(K);
+        for (auto& [h, o] : g_handles)
+            if (dynamic_cast<KThread*>(o.get())) ts.push_back(o);
+    }
+    for (auto& o : ts) {
+        KThread* t = static_cast<KThread*>(o.get());
+        std::string name = thread_name(t);
+        log("thread %x '%s' prio %d core %d svc %#x entry %s%s", t->handle, name.c_str(), t->prio, t->core, t->in_svc.load(),
+            symbol_at(t->entry), t->exited ? " (exited)" : "");
+        if (!t->exited) guest_backtrace(t->cpu);
+    }
+}
+
+// Slow map load report (#34: on a Linux handheld some map loads take 20-60 s, the same maps 1 s at other times, with the
+// game idling at 60 fps). A load over 5 s logs what the game waits for: file reads and write-watch faults since the map
+// change, then every guest thread's call chain; again at 15 s and 30 s.
+std::atomic<uint64_t> g_rd_n{0}, g_rd_bytes{0}, g_rd_us{0}, g_rd_max_us{0}, g_watch_faults{0};
+std::atomic<int> g_rd_busy{0};
+static std::atomic<int64_t> g_load_t0{0};  // start of the map load in progress (GetTickCount64), 0 = none
+static std::atomic<uint64_t> g_load_faults0{0};
+static void load_report(const char* what, int64_t ms) {
+    log("slow load: %s after %.1f s: %llu file reads, %.1f MB, %.2f s inside reads (longest %.0f ms, %d running now), %llu write-watch faults",
+        what, ms / 1000.0, (unsigned long long)g_rd_n.load(), g_rd_bytes / 1048576.0, g_rd_us / 1e6, g_rd_max_us / 1000.0,
+        g_rd_busy.load(), (unsigned long long)(g_watch_faults - g_load_faults0));
+}
+void load_watch_begin() {
+    g_rd_n = g_rd_bytes = g_rd_us = g_rd_max_us = 0, g_load_faults0 = g_watch_faults.load();
+    g_load_t0 = (int64_t)GetTickCount64();
+    static std::once_flag once;
+    std::call_once(once, [] {
+        std::thread([] {
+            static const int at[] = {5000, 15000, 30000};
+            int64_t seen = 0;
+            size_t k = 0;
+            for (;; std::this_thread::sleep_for(std::chrono::milliseconds(500))) {
+                const int64_t t0 = g_load_t0, ms = (int64_t)GetTickCount64() - t0;
+                if (t0 != seen) seen = t0, k = 0;
+                if (!t0 || k >= std::size(at) || ms < at[k]) continue;
+                k++;
+                load_report("still loading", ms);
+                dump_threads();
+            }
+        }).detach();
+    });
+}
+void load_watch_end() {
+    const int64_t t0 = g_load_t0.exchange(0), ms = (int64_t)GetTickCount64() - t0;
+    if (t0 && ms >= 5000) load_report("done", ms);
+}
+
 // NX_THREAD_DUMP=<seconds>: after that long, log where every guest thread is (debugging hangs)
 void kernel_init() {
     const char* s = getenv("NX_THREAD_DUMP");
@@ -598,18 +653,7 @@ void kernel_init() {
     int secs = atoi(s);
     std::thread([secs] {
         std::this_thread::sleep_for(std::chrono::seconds(secs));
-        std::vector<KThread*> ts;
-        {
-            std::lock_guard<std::mutex> l(K);
-            for (auto& [h, o] : g_handles)
-                if (auto* t = dynamic_cast<KThread*>(o.get())) ts.push_back(t);
-        }
-        for (KThread* t : ts) {
-            std::string name = thread_name(t);
-            log("thread %x '%s' prio %d core %d entry %s%s", t->handle, name.c_str(), t->prio, t->core, symbol_at(t->entry),
-                t->exited ? " (exited)" : "");
-            guest_backtrace(t->cpu);
-        }
+        dump_threads();
     }).detach();
 }
 
