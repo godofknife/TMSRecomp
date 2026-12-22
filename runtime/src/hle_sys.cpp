@@ -326,13 +326,16 @@ static void item_cap_poll() {
 }
 static double g_ui_time = 0;  // seconds of frame steps (g_base_dt) since start: the UI's clock, 1x in fast battles
 float rt::game_base_dt() { return g_base_dt; }
+static void task_life_flush(bool all);
 void rt::frame_begin() {
     static float acc = 0, acc60 = 0, accui = 0;
     levelup_poll();
     item_cap_poll();
     ng_plus_requests_poll();
-    if (fps_setting() == 30) { g_tick30++, g_tick60++, g_tick_ui30++; return; }
+    static const bool task_log = getenv("NX_TASK_LOG") != nullptr;
+    if (task_log) task_life_flush(false);
     g_ui_time += g_base_dt;
+    if (fps_setting() == 30) { g_tick30++, g_tick60++, g_tick_ui30++; return; }
     apply_game_dt(battle_dt(g_base_dt));  // battles start and end: the step follows
     acc += g_game_dt;
     const uint32_t t30 = g_tick30;
@@ -446,7 +449,11 @@ static bool retry_holding() { return g_retry_phase == 1 || g_retry_hold; }
 static int g_retries = 0;  // battles restarted (debug NX_RETRY_TEST: party at 1 HP before the first retry, enemies after)
 static bool g_battle_lost = false;  // the last battle ended in a wipe (ko_revive skips it); cleared at each battle opening
 HLE_FN(btl_seq_update, "btl_seq_update") {
-    if (fps_setting() != 30 && g_btl_state == 0xc && !tick_due(c->r[0] + 1)) { c->r[0] = 1; return; }
+    // Since #36 the whole battle: sequences are chains of tasks that wait for each other one update at a time, so an attack
+    // ended 0.4 s early at 120 fps (1.23 s instead of 1.63) although its delays were right. No task here reads the pad.
+    // NX_SEQ30=0: only the victory wait (old behaviour, debug).
+    static const bool all = !getenv("NX_SEQ30") || atoi(getenv("NX_SEQ30")) != 0;
+    if (fps_setting() != 30 && (all || g_btl_state == 0xc) && !tick_due(c->r[0] + 1)) { c->r[0] = 1; return; }
     c->r[0] = call_unhooked(c, "btl_seq_update", {c->r[0]});
 }
 HLE_FN(btl_main, "btl_main") {
@@ -470,6 +477,9 @@ HLE_FN(btl_main, "btl_main") {
     }
     // battle retry prompt up: the loss sequence (state 0xc: GAME OVER dims the screen, then black over the dialog) waits
     if (g_retry_phase == 1 && ld32(b) == 0xc) { c->r[0] = 0; return; }
+    // Set-up states 0-5 (the frozen screen before the green lines) take one step per call, about 17 in all: 0.37 s at the
+    // Switch's 30 fps in state 0 alone, 0.09 s at 120 fps (#36).
+    if (fps_setting() != 30 && ld32(b) < 6 && !tick_due(b + 0x1c)) { c->r[0] = 0; return; }
     const uint32_t timer = ld32(b + 0x18);
     c->r[0] = call_unhooked(c, "btl_main", {b});
     if (getenv("NX_RETRY_LOG") && ld32(b) != g_btl_state) {  // debug (battle retry RE): state changes + battle request
@@ -491,8 +501,31 @@ static bool btl_task_is_wait(uint32_t t) {
     const uint32_t vt = ld32(t), fn = vt ? ld32(vt + 0x38) : 0;
     return fn && ld32(fn & ~1u) == 0xe12fff1e;  // bx lr
 }
+// NX_TASK_LOG=1 (debug, #36): life of every battle sequence task: steps with a delay running, steps with work left, steps
+// waiting for its end (vt+0x40 / +0x44), and its times.
+struct TaskLife { uint32_t vt, delay, left; int nd = 0, nw = 0, ne = 0; double t0, t1; };
+static std::map<uint32_t, TaskLife> g_task_life;
+static const bool g_task_log = getenv("NX_TASK_LOG") != nullptr;
+static void task_life_flush(bool all) {
+    for (auto it = g_task_life.begin(); it != g_task_life.end();) {
+        const TaskLife& l = it->second;
+        if (!all && g_ui_time - l.t1 < 0.2) { ++it; continue; }
+        log("task: %08x vt %08x fn %08x end %08x from %.3f to %.3f = %.3f s (delay %u, left %u): %d delay, %d work, %d end steps", it->first, l.vt,
+            ld32(l.vt + 0x38), ld32(l.vt + 0x44), l.t0, l.t1, l.t1 - l.t0, l.delay, l.left, l.nd, l.nw, l.ne);
+        it = g_task_life.erase(it);
+    }
+}
 HLE_FN(btl_task_step, "btl_task_step") {
     uint32_t t = c->r[0];
+    if (g_task_log) {
+        auto [it, added] = g_task_life.try_emplace(t);
+        TaskLife& l = it->second;
+        if (!added && l.vt != ld32(t)) { task_life_flush(true); g_task_life[t]; }
+        TaskLife& n = g_task_life[t];
+        if (!n.vt) n.vt = ld32(t), n.delay = ld32(t + 0x10), n.left = ld32(t + 0x14), n.t0 = g_ui_time;
+        n.t1 = g_ui_time;
+        ((int32_t)ld32(t + 0x10) > 0 ? n.nd : (int32_t)ld32(t + 0x14) > 0 ? n.nw : n.ne)++;
+    }
     if (fps_setting() != 30 && !ld32(t + 0xc) && (int32_t)ld32(t + 0x10) > 0 && !tick_due(t)) return;
     if (fps_setting() != 30 && !ld32(t + 0xc) && (int32_t)ld32(t + 0x10) <= 0 && (int32_t)ld32(t + 0x14) > 0 &&
         btl_task_is_wait(t) && !tick_due(t)) return;
@@ -1140,6 +1173,41 @@ HLE_FN(bgm_restore, "bgm_restore") {
 HLE_FN(title_scene_update, "title_scene_update") {
     overlay_title_seen();
     c->r[0] = call_unhooked(c, "title_scene_update", {c->r[0]});
+}
+
+// Processes also change state and wait for each other one update at a time: from the last hit to the next action 12 updates,
+// 0.40 s on the Switch, 0.10 s at 120 fps (#36). The tree runs on 30 Hz ticks; a frame with a new press runs it too (command
+// states see a press only in the frame it happens; the timers above still count ticks).
+HLE_FN(btl_proc_update, "btl_proc_update") {
+    static const bool on = !getenv("NX_SEQ30") || atoi(getenv("NX_SEQ30")) != 0;
+    if (on && fps_setting() != 30 && !tick_due(c->r[0] + 1) && !pad_pressed_now()) { c->r[0] = 1; return; }
+    c->r[0] = call_unhooked(c, "btl_proc_update", {c->r[0]});
+}
+// Battle start transition: states 1-3 = the frozen field picture (state 3 counts 9 updates), 4 on = the green lines, which run
+// on time already (gated too, they took 4 s instead of 1). The scene switch behind states 1-2 takes one step per frame as
+// well, so the freeze lasts until 16 Switch frames after its start (0.55 s; 0.16 s at 120 fps before, #36).
+HLE_FN(btl_wipe_update, "btl_wipe_update") {
+    static const bool on = !getenv("NX_SEQ30") || atoi(getenv("NX_SEQ30")) != 0;
+    static uint32_t start = 0;
+    const uint32_t o = c->r[0], st = ld32(o + 0x5e4);
+    if (on && fps_setting() != 30 && st == 3 && (!tick_due(o) || (ld32(o + 0x5e8) >= 8 && g_tick30 - start < 16))) return;
+    c->r[0] = call_unhooked(c, "btl_wipe_update", {o});
+    if (st == 1 && ld32(o + 0x5e4) != 1) start = g_tick30;
+    if (g_task_log && ld32(o + 0x5e4) != st) log("wipe: state %u -> %u", st, ld32(o + 0x5e4));
+}
+// NX_TASK_LOG=1 (debug, #36): the field player's states and how long each took
+HLE_FN(player_state_update, "player_state_update") {
+    const uint32_t m = c->r[0];
+    static uint32_t vt0 = 0, sub0 = 0;
+    static double t0 = 0;
+    static int calls = 0;
+    call_unhooked(c, "player_state_update", {m});
+    if (!g_task_log) return;
+    calls++;
+    const uint32_t st = ld32(m + 8), vt = st ? ld32(st) : 0, sub = st ? ld32(st + 8) : 0;
+    if (vt == vt0 && sub == sub0) return;
+    log("player state: vt %08x step %u after %.3f s, %d calls -> vt %08x step %u", vt0, sub0, g_ui_time - t0, calls, vt, sub);
+    vt0 = vt, sub0 = sub, t0 = g_ui_time, calls = 0;
 }
 
 HLE_FN(btl_proc_advance, "btl_proc_advance") {

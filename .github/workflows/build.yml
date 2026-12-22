@@ -176,3 +176,20 @@ jobs:
           cmake --build build --target tms launcher -- -k 0
           if ($LASTEXITCODE) { exit 1 }
           Get-Item build\tms.exe, build\tmslauncher.exe | Format-Table Name, Length
+
+      # test branches only: the files that differ from the last release ZIP, to copy over an installed release
+      - name: Test patch
+        if: startsWith(github.ref_name, 'ci-')
+        shell: bash
+        run: |
+          mkdir -p patch/setup/sdk patch/setup/tools/recomp
+          cp build/tms.exe build/tmslauncher.exe patch/
+          cp build/tms.lib patch/setup/sdk/
+          cp tools/recomp/names.txt patch/setup/tools/recomp/
+          (cd patch && sha256sum $(find . -type f))
+      - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref_name, 'ci-')
+        with:
+          name: TMSRecomp-test-patch-windows
+          path: patch
+          if-no-files-found: error

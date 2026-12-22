@@ -154,7 +154,8 @@ Sessions #FE Encore and all related names, characters and assets are trademarks 
 - **Controller button remapping**: any Switch button on any pad button, back paddles included; button prompts follow.
   Launcher > Game > Controller buttons.
 - DS4Windows works: its virtual pad is used and the real PlayStation pad is left to it.
-- Menus and dialogue stay at their original pace at any frame rate, with optional smoothing above 60 fps.
+- Menus, dialogue and the field HUD animate at 60 Hz at every frame rate above 30 fps: twice the Switch's pace, and never
+  faster at 120 or 240 fps. For the original pace set **UI animation speed** to **Switch** (launcher > Display & FPS, or F1).
 
 **Launcher**
 - One window for setup, settings, mods, extras and updates. Quick settings on the Play page, every option on its pages.
@@ -409,7 +410,8 @@ stored in `settings.ini` next to `tms.exe` as `key = value`; any key can also be
 | `levelup_refill`, `ko_revive`, `item_max99`, `guard_regen`, `first_strike`, `attack_session`, `weak_hint` | 0 (default), 1 | gameplay extras the original game does not have |
 | `random_battle_bgm` | 0 off, 1 game tracks, 2 custom, 3 mixed | with `custom_bgm_dir`, `custom_bgm_volume` (0 .. 10) |
 | `voice_subs` | 1 (default), 0 | English battle voice subtitles |
-| `ui_speed`, `ui_smooth` | 60 / 1 (defaults) | menu pace and smoothing above 60 fps |
+| `ui_speed` | 60 (default) / 30 | UI animation speed: 60 Hz, or 30 = the Switch's original pace |
+| `ui_smooth` | 1 (default) / 0 | smoothing of UI animations above 60 fps |
 | `mute` | 1 | sound off |
 | `mods_disabled` | folder names, comma separated | mods to leave off |
 | `data` | a folder | the game files folder |

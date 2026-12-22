@@ -1,4 +1,6 @@
 #pragma once
+#include <cctype>
+#include <string>
 // Release version (the launcher compares it with GitHub release tags).
 static const char k_version[] = "0.2.8";  // 0.1.0 beta = first public release (tag v0.1.0-beta)
 
@@ -14,6 +16,18 @@ static const KeyTarget k_key_targets[] = {
     {"up", L"D-pad up", "Up"}, {"down", L"D-pad down", "Down"}, {"left", L"D-pad left", "Left"}, {"right", L"D-pad right", "Right"},
     {"ls_up", L"Move forward", "W"}, {"ls_down", L"Move back", "S"}, {"ls_left", L"Move left", "A"}, {"ls_right", L"Move right", "D"},
     {"rs_up", L"Camera up", "none"}, {"rs_down", L"Camera down", "none"}, {"rs_left", L"Camera left", "none"}, {"rs_right", L"Camera right", "none"}};
+
+// The part of a settings.ini line that counts: up to a ';' or '#' comment. Lines whose value is a path or folder names have no
+// trailing comment: "data = D:/Games/Tokyo Mirage Sessions #FE Encore" was cut at the '#', so the game folder was asked for
+// at every start (issue #37).
+static inline std::string ini_strip(const std::string& line) {
+    const size_t cut = line.find_first_of(";#"), eq = line.find('=');
+    if (cut == std::string::npos || eq == std::string::npos || cut < eq) return line.substr(0, cut);
+    std::string k;
+    for (char ch : line.substr(0, eq)) if (ch != ' ' && ch != '\t') k += (char)tolower((unsigned char)ch);
+    if (k.rfind("nx_", 0) == 0) k.erase(0, 3);
+    return k == "data" || k == "custom_bgm_dir" || k == "mods_disabled" ? line : line.substr(0, cut);
+}
 
 // settings.ini written next to tms.exe on the first run (by tms.exe or the launcher). "key = value" -> NX_KEY.
 static const char k_default_settings[] =

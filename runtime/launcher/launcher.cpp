@@ -55,7 +55,7 @@ static std::string trim(std::string s) {
 
 // The key of an uncommented "key = value" line (lower case, as tms.exe upper-cases it anyway), else "".
 static std::string key_of(const std::string& line) {
-    std::string l = line.substr(0, line.find_first_of(";#"));
+    std::string l = ini_strip(line);
     size_t eq = l.find('=');
     if (eq == std::string::npos) return "";
     std::string k = trim(l.substr(0, eq));
@@ -66,7 +66,7 @@ static std::string key_of(const std::string& line) {
 static std::string get(const char* k, const char* def) {
     for (auto& l : g_lines)
         if (key_of(l) == k) {
-            std::string v = trim(l.substr(0, l.find_first_of(";#")).substr(l.find('=') + 1));
+            std::string v = trim(ini_strip(l).substr(l.find('=') + 1));
             return v.empty() ? def : v;
         }
     return def;
@@ -143,7 +143,7 @@ struct Setting {
     std::vector<Opt> opts;  // DROP; TOGGLE: {off, on}
     float lo = 0, hi = 0, step = 0;
 };
-enum { FPS, RES, WINDOW, PRESENT, POST, WALK, MUTE, TEXPACK, TEXDUMP, FXAA, FSR3Q, PADICONS, SHARPEN, UPSCALER, BGM, MSAA, DLSSP, MAPREV, FIELDCOS, ALLDIFF, ASPECT, UWFILL, BTNLAYOUT, RESMARK, MOUSECAM, MOUSESENS, MOUSEINV, BTLBUTTONS, LANGUAGE, NGPREQ, MOVIEFB, MOVIEGPU, AUTO30, CROWD, SHADOWD, DMGFORECAST, DIALOGLOG, WEAKHINT, HDR, HDRPAPER, HDRPEAK, SCENERES, HDRBOOST, HDRCOLOR, PAD_A, PAD_B, PAD_X, PAD_Y, PAD_L, PAD_R, PAD_ZL, PAD_ZR, PAD_PLUS, PAD_MINUS, PAD_L3, PAD_R3, NSET };
+enum { FPS, RES, WINDOW, PRESENT, POST, WALK, MUTE, TEXPACK, TEXDUMP, FXAA, FSR3Q, PADICONS, SHARPEN, UPSCALER, BGM, MSAA, DLSSP, MAPREV, FIELDCOS, ALLDIFF, ASPECT, UWFILL, BTNLAYOUT, RESMARK, MOUSECAM, MOUSESENS, MOUSEINV, BTLBUTTONS, LANGUAGE, NGPREQ, MOVIEFB, MOVIEGPU, AUTO30, CROWD, SHADOWD, DMGFORECAST, DIALOGLOG, WEAKHINT, HDR, HDRPAPER, HDRPEAK, SCENERES, HDRBOOST, HDRCOLOR, UISPEED, PAD_A, PAD_B, PAD_X, PAD_Y, PAD_L, PAD_R, PAD_ZL, PAD_ZR, PAD_PLUS, PAD_MINUS, PAD_L3, PAD_R3, NSET };
 // controller remap choices (ui.cpp pad_map): positions, so the names fit Switch, PlayStation and Xbox pads alike
 static const std::vector<Opt> k_pad_opts = {{"default", L"Default"}, {"south", L"Bottom (A / \u2715)"},
     {"east", L"Right (B / \u25cb)"}, {"west", L"Left (X / \u25a1)"}, {"north", L"Top (Y / \u25b3)"}, {"lb", L"LB / L1"},
@@ -320,6 +320,10 @@ static const Setting k_set[NSET] = {
     {"hdr_color", "2", DROP, L"HDR colour",
      L"Only with HDR on: richer, more vivid colours in the 3D scene (menus and text unchanged).",
      {{"0", L"Off"}, {"1", L"Low"}, {"2", L"Medium"}, {"3", L"High"}, {"4", L"Max"}}},
+    {"ui_speed", "60", DROP, L"UI animation speed",
+     L"Menus, dialogue, field HUD and battle command wheel. 60 Hz: the same speed at every frame rate above 30, twice the "
+     L"Switch's. Switch: the original pace. Also in the in-game menu (F1 / L3 + R3).",
+     {{"60", L"60 Hz"}, {"30", L"Switch · the original pace"}}},
     PAD_SET("a", L"A"), PAD_SET("b", L"B"), PAD_SET("x", L"X"), PAD_SET("y", L"Y"), PAD_SET("l", L"L"), PAD_SET("r", L"R"),
     PAD_SET("zl", L"ZL"), PAD_SET("zr", L"ZR"), PAD_SET("plus", L"+"), PAD_SET("minus", L"\u2212"), PAD_SET("l3", L"L3"), PAD_SET("r3", L"R3")
 };
@@ -2024,7 +2028,7 @@ static void copy_sysinfo() {
     }
     t += "GPU: " + (gpu.empty() ? std::string("unknown") : gpu) + "\r\nSettings:";
     for (const char* k : {"fps", "res", "window", "present_mode", "fx_fxaa", "fsr3_quality", "dlss_preset", "msaa", "upscaler", "tex_pack",
-                          "hdr", "movie_hd", "mods_disabled", "random_battle_bgm", "auto_30", "crowd_density", "shadow_detail", "weak_hint", "scene_res", "hdr_boost", "hdr_color"})
+                          "hdr", "movie_hd", "mods_disabled", "random_battle_bgm", "auto_30", "crowd_density", "shadow_detail", "weak_hint", "scene_res", "hdr_boost", "hdr_color", "ui_speed", "battle_speed"})
         if (auto v = get(k, ""); !v.empty()) t += std::string(" ") + k + "=" + v;
     int on = 0;
     for (auto& m : g_mods) on += m.on;
@@ -2049,7 +2053,7 @@ static void copy_sysinfo() {
         if (auto k = l.find("vk: "); k != std::string::npos && l.find("(driver") != std::string::npos) gpu = trim(l.substr(k + 4));
     t += "GPU: " + (gpu.empty() ? std::string("unknown (start the game once)") : gpu) + "\nSettings:";
     for (const char* k : {"fps", "res", "window", "present_mode", "fx_fxaa", "fsr3_quality", "dlss_preset", "msaa", "upscaler", "tex_pack",
-                          "hdr", "movie_hd", "mods_disabled", "random_battle_bgm", "auto_30", "crowd_density", "shadow_detail", "weak_hint", "scene_res", "hdr_boost", "hdr_color"})
+                          "hdr", "movie_hd", "mods_disabled", "random_battle_bgm", "auto_30", "crowd_density", "shadow_detail", "weak_hint", "scene_res", "hdr_boost", "hdr_color", "ui_speed", "battle_speed"})
         if (auto v = get(k, ""); !v.empty()) t += std::string(" ") + k + "=" + v;
     int on = 0;
     for (auto& m : g_mods) on += m.on;
@@ -2439,7 +2443,7 @@ static void draw_page_body() {
     {
         section(L"PRESENTATION", x, 128, w);
         float y = 166;
-        for (int i : {FPS, AUTO30, WINDOW, ASPECT, UWFILL, PRESENT}) y += row(i, x, y, w);
+        for (int i : {FPS, AUTO30, UISPEED, WINDOW, ASPECT, UWFILL, PRESENT}) y += row(i, x, y, w);
         section(L"IMAGE", x, y + 8, w);
         y += 44;
         for (int i : {SHARPEN, FXAA, SCENERES, HDR, HDRBOOST, HDRCOLOR, HDRPAPER, HDRPEAK, CROWD, SHADOWD, MOVIEFB, MOVIEGPU}) y += row(i, x, y, w);

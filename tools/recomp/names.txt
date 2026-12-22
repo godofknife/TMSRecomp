@@ -189,3 +189,6 @@
 0x002598f8 msgwin_talker_label  # (message window, msg resource, UTF-8 label, ?, [sp] ?): talker name by label
 0x003fc4b4 tswap_apply  # (swap set, field model, previous set): per-material diffuse texture swap ("s_diffuse" via 0x21ed70, which reads model +4 resource +0x68 count); set +4 count, +0xc entries 0x3c bytes, name "dummy" skipped
 0x003fdcc0 tswap_apply_all  # (swap manager): a new set finished loading (manager +0x58 state 2, 0x3fec68): applies it to every model of the field list [[0x9f479c]+0x44] (node +4 next, +8 model); 0x3f9024 applies it per model at list setup
+0x0027fdb8 btl_proc_update  # (root): update of the battle process tree (actions, commands, turn flow; vt+8 = 0x280514): states do their work and hand over once per call
+0x004637d8 btl_wipe_update  # (wipe object, vtable 0x7e5b04): battle start transition; state +0x5e4 (3 = frozen screen, counter +0x5e8 to 9; 4, 5 = green lines), +0x5f0 = the battle scene may start (polled by 0x290808)
+0x0040b9e4 player_state_update  # (state machine at field player +0x274): +8 state object (vt+0x14 update, +0x18 exit), +0x10 player, +0x18 += 1 per call

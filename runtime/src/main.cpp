@@ -614,7 +614,7 @@ static void load_settings(const std::filesystem::path& ini) {
     if (!std::filesystem::exists(ini)) std::ofstream(ini) << k_default_settings;
     std::ifstream f(ini);
     for (std::string line; std::getline(f, line);) {
-        line = line.substr(0, line.find_first_of(";#"));
+        line = ini_strip(line);
         size_t eq = line.find('=');
         if (eq == std::string::npos) continue;
         auto trim = [](std::string s) {
@@ -709,7 +709,7 @@ static int tms_main(int argc, char** argv) {
         else if (is_data(exe_dir / "game")) g_data = exe_dir / "game";  // Setup's default <install>\game (issue #20)
         else if (auto p = pick_data_folder(); is_data(p)) {
             g_data = p;
-            std::ofstream(ini, std::ios::app) << "data = " << p.string() << "\n";
+            save_setting("data", p.string());  // replaces an old line: the first one counts, an appended one never did (#37)
         } else {
 #ifdef _WIN32
             MessageBoxA(nullptr, "Game data not found: the folder needs link\\image.bin and romfs (see README).",
