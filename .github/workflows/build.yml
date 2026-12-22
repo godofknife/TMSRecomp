@@ -177,6 +177,17 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           Get-Item build\tms.exe, build\tmslauncher.exe | Format-Table Name, Length
 
+      - name: Start check (Windows accepts the exes)
+        shell: pwsh
+        run: |
+          foreach ($f in "tms.exe", "tmslauncher.exe") {
+            $p = Start-Process "build\$f" -PassThru -ErrorAction Stop  # throws on a bad manifest
+            Start-Sleep 3
+            if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force; "$f runs" }
+            elseif ($p.ExitCode -lt 0) { throw "$f exit code $($p.ExitCode)" }  # 0xC0000135 and the like
+            else { "$f exit code $($p.ExitCode)" }
+          }
+
       # test branches only: the files that differ from the last release ZIP, to copy over an installed release
       - name: Test patch
         if: startsWith(github.ref_name, 'ci-')
