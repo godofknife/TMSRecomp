@@ -456,9 +456,23 @@ A mod is a folder `<game files>\mods\<ModName>\` (LayeredFS style); the launcher
   | `pack_080_interface` | menus and HUD art; `pack_010_character` models; `pack_000_map` maps; `pack_040_sound` music and sound |
 
   Text (`.msbt`) opens in any MSBT editor. Tables (`.dat`, `.tbl`) are binary: a hex editor and community notes.
-  A replaced file may be any size; it is read as it is (no compression needed). Only files the pack already has can be
-  replaced (the log names any other file it ignored). Loose files work on top of whole-pack mods such as the Uncensored
-  patch.
+  A replaced file may be any size; it is read as it is (no compression needed). Loose files work on top of whole-pack
+  mods such as the Uncensored patch.
+- **New files**: a loose file with a path the pack does not have is added to the game (issue #38). `nx.log` shows
+  `fs: mod MyStory: 2 new files in pack_999_lua.cpk`. Use only plain English letters, digits and signs in the names.
+  The game loads a new file only when something asks for it by name, so start from a script it already runs:
+
+  | New | Put it in | Ask for it with |
+  |---|---|---|
+  | Script | `cpk\pack_999_lua\...\my_scene.lua` (plain Lua 5.2 text works, no compiling) | `evtPlayExternalScript("<path without .lua>", "<function>")` |
+  | Movie | `cpk\pack_050_movie\Movie\my_movie.usm` **and** `cpk\pack_031_message\Message\USen\Movie\my_movie.msbt` | `FadeOut(BLACK) FadeWait() PlayMovie("my_movie", 0)` |
+  | Picture scene | script `cpk\pack_999_lua\Event\bustup\my_scene\event.lua`, picture `cpk\pack_080_interface\Interface\_US\Event\bustup\bg\images\my_bg1.gtx` | `evtPlayBustupDemo(evtLoadBustupDemo("my_scene"))` |
+  | Text and choices | `cpk\pack_031_message\Message\USen\Event\my_scene.msbt` | `evtLoadMessage("Event/my_scene.msbt")`, `SetMessage`, `ShowSelectorOneShot` |
+  | Voice | `cpk\pack_040_sound\Sound\Voice\Jp\<name>.adx` | the voice name in the line's `.msbt` entry |
+
+  A movie without its subtitle `.msbt` crashes the game (the game never checks for it): copy an existing one. A good
+  start is a copy of a small scene, for example `Event\bustup\m1036_02\event.lua`, under a new name. To start it, change
+  a script the game runs, such as `default_in` in a map's `event.lua`. `AtPrintf("text\n")` writes to `nx.log`.
 - **Whole game files**: put them in `mods\<ModName>\romfs\` at the same path as in `<game files>\romfs\` (a whole `.cpk`
   pack, for example). Files you do not ship come from the game.
   Mods shipped as xdelta patches against the game's `.cpk` files:

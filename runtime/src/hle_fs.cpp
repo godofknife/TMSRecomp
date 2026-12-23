@@ -6,9 +6,10 @@
 // SkillData.dat) instead of a whole multi-GB CPK. The game opens a virtual CPK: the original bytes, with the TOC (and
 // the header's ContentSize) served from a patched copy whose rows for the replaced files point past the original end,
 // where the loose files are served from disk (stored uncompressed: FileSize = ExtractSize). The packs have no TOC / file
-// CRCs (EnableTocCrc 0, EnableFileCrc 0, checked per pack: else the pack is left alone). Only files already in the pack
-// can be replaced (new names would need a re-sorted TOC); others are logged and ignored. The launcher's "Dump game
-// files" writes <data>/dump/<pack>/<path> with the same paths.
+// CRCs (EnableTocCrc 0, EnableFileCrc 0, checked per pack: else the pack is left alone). A path the pack does not have
+// adds a new file (#38: new scripts, movies, pictures, sounds): the TOC is written again with the new rows in CRI's order
+// and served past the original end, and the group table (GTOC) gets the moved row numbers (add_files). The launcher's
+// "Dump game files" writes <data>/dump/<pack>/<path> with the same paths.
 #include <thread>
 #include <chrono>
 #include "plat.h"
@@ -19,6 +20,7 @@
 #endif
 
 #include <algorithm>
+#include <atomic>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -120,7 +122,12 @@ static std::vector<fs::path> rom_roots() {
 struct VCpk {
     uint64_t base_size = 0, size = 0;
     std::vector<std::pair<uint64_t, std::vector<uint8_t>>> patches;  // (offset, bytes) served instead of the original
-    struct Extra { uint64_t off, size; FileH h; };
+    struct Extra {
+        uint64_t off, size;
+        FileH h;
+        std::string name;  // new files only: the first read is logged (modders see whether the game asked for theirs)
+        std::shared_ptr<std::atomic<bool>> seen;
+    };
     std::vector<Extra> extras;  // loose files past base_size
 };
 static FileH open_ro(const fs::path& p) {
@@ -163,8 +170,8 @@ static uint64_t file_size_of(FileH h) {
 struct Utf {
     const uint8_t* b = nullptr;
     size_t n = 0;
-    uint32_t rows_off = 0, str_off = 0, row_len = 0, nrows = 0;
-    struct Col { std::string name; int st, type, pos; };
+    uint32_t rows_off = 0, str_off = 0, data_off = 0, row_len = 0, nrows = 0;
+    struct Col { std::string name; int st, type, pos; };  // pos: in a row (0x50) or, for a constant (0x30), in the table
     std::vector<Col> cols;
     static uint32_t be32(const uint8_t* p) { return (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
     static int width(int t) { static const int w[12] = {1, 1, 2, 2, 4, 4, 8, 8, 4, 8, 4, 8}; return t < 12 ? w[t] : 0; }
@@ -178,7 +185,7 @@ struct Utf {
         b = data, n = len;
         if (len < 32 || memcmp(b, "@UTF", 4)) return false;
         const uint8_t* h = b + 8;
-        rows_off = (uint32_t)((h[2] << 8 | h[3]) + 8), str_off = be32(h + 4) + 8;
+        rows_off = (uint32_t)((h[2] << 8 | h[3]) + 8), str_off = be32(h + 4) + 8, data_off = be32(h + 8) + 8;
         const int ncols = h[16] << 8 | h[17];
         row_len = h[18] << 8 | h[19], nrows = be32(h + 20);
         size_t p = 8 + 0x18;
@@ -188,7 +195,7 @@ struct Utf {
             const int fl = b[p], st = fl & 0xF0, t = fl & 0xF;
             Col c{str(be32(b + p + 1)), st, t, -1};
             p += 5;
-            if (st == 0x30) p += width(t);
+            if (st == 0x30) c.pos = (int)p, p += width(t);
             if (st == 0x50) c.pos = rp, rp += width(t);
             cols.push_back(c);
         }
@@ -266,17 +273,89 @@ static std::vector<fs::path> loose_dirs(const std::string& pack) {
     std::sort(v.begin(), v.end());
     return v;
 }
+// New files (#38): `add` = path in the pack -> loose file already placed in the virtual CPK. Writes the TOC again (`toc`:
+// the "TOC " chunk, rows already patched for replaced files) with a row per new file, in CRI's order (upper-case path,
+// measured on every pack: the game searches it by halves), and renumbers the GTOC's links, which are TOC row numbers
+// (measured: models load by group). A new file is in no group: found by its path only. Returns why not, or null.
+struct NewFile { std::string path; uint64_t off, size; };
+static const char* add_files(const std::vector<NewFile>& add, std::vector<uint8_t>& toc, const Utf& tu, const std::string& const_dir, std::vector<uint8_t>& gtoc) {
+    const Utf::Col *cdir = tu.col("DirName"), *cname = tu.col("FileName"), *cfs = tu.col("FileSize"), *ces = tu.col("ExtractSize"),
+                   *coff = tu.col("FileOffset"), *cid = tu.col("ID");
+    if (!cid || cid->st != 0x50) return "no file IDs";
+    struct Row { std::string key, dir, name; uint64_t fs, es, off, id; int64_t old; };
+    auto upper = [](std::string s) { for (char& ch : s) ch = (char)toupper((unsigned char)ch); return s; };
+    std::vector<Row> rows;
+    uint64_t next_id = 0;
+    for (uint32_t r = 0; r < tu.nrows; r++) {
+        std::string dir = cdir && cdir->st == 0x50 ? tu.str((uint32_t)tu.get(r, cdir)) : const_dir, name = tu.str((uint32_t)tu.get(r, cname));
+        const uint64_t id = tu.get(r, cid);
+        next_id = std::max(next_id, id + 1);
+        rows.push_back({upper(dir.empty() || dir == "<NULL>" ? name : dir + "/" + name), dir, name, tu.get(r, cfs), tu.get(r, ces), tu.get(r, coff), id, r});
+    }
+    for (auto& f : add) {
+        const size_t k = f.path.rfind('/');
+        rows.push_back({upper(f.path), k == std::string::npos ? "" : f.path.substr(0, k), f.path.substr(k + 1), f.size, f.size, f.off - 0x800, next_id++, -1});
+    }
+    std::stable_sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.key < b.key; });
+    if (!gtoc.empty()) {
+        Utf gu, fu;
+        if (gtoc.size() < 0x30 || !gu.parse(gtoc.data() + 0x10, gtoc.size() - 0x10) || !gu.nrows) return "group table unreadable";
+        const Utf::Col* fd = gu.col("Fdata");
+        const uint64_t at = fd && fd->st == 0x50 && fd->type == 0xB ? gu.get(0, fd) : 0, foff = gu.data_off + (at >> 32), flen = (uint32_t)at;
+        if (!flen || foff + flen > gu.n || !fu.parse(gu.b + foff, (size_t)flen)) return "group table unreadable";
+        const Utf::Col* ch = fu.col("Child");
+        if (!ch || ch->st != 0x50 || Utf::width(ch->type) != 4) return "group table unreadable";
+        std::vector<uint32_t> moved(tu.nrows);
+        for (size_t i = 0; i < rows.size(); i++) if (rows[i].old >= 0) moved[(size_t)rows[i].old] = (uint32_t)i;
+        for (uint32_t r = 0; r < fu.nrows; r++)  // below 0 = a sub-group
+            if (const uint32_t v = (uint32_t)fu.get(r, ch); v < moved.size())
+                Utf::put(gtoc.data() + 0x10 + foff + fu.rows_off + (size_t)r * fu.row_len, ch, moved[v]);
+    }
+    // @UTF: header, columns, rows, strings (each once), all big-endian
+    std::string strs;
+    std::map<std::string, uint32_t> pool;
+    auto str = [&](const std::string& s) {
+        auto [it, fresh] = pool.try_emplace(s, (uint32_t)strs.size());
+        if (fresh) strs += s, strs += '\0';
+        return it->second;
+    };
+    str("<NULL>");
+    const uint32_t table = str("CpkTocInfo"), none = str("");
+    std::vector<uint8_t> t, body;
+    auto be = [](std::vector<uint8_t>& o, uint64_t v, int n) { while (n--) o.push_back((uint8_t)(v >> (8 * n))); };
+    static const struct { const char* name; int flags; } cols[] = {{"DirName", 0x5A}, {"FileName", 0x5A}, {"FileSize", 0x54}, {"ExtractSize", 0x54},
+                                                                 {"FileOffset", 0x56}, {"ID", 0x54}, {"UserString", 0x3A}};
+    for (auto& c : cols) {
+        be(body, c.flags, 1), be(body, str(c.name), 4);
+        if (c.flags == 0x3A) be(body, none, 4);
+    }
+    const uint32_t rows_off = 0x18 + (uint32_t)body.size(), row_len = 28;  // offsets count from byte 8
+    for (auto& r : rows) be(body, str(r.dir), 4), be(body, str(r.name), 4), be(body, r.fs, 4), be(body, r.es, 4), be(body, r.off, 8), be(body, r.id, 4);
+    const uint32_t str_off = 0x18 + (uint32_t)body.size();
+    while ((strs.size() + str_off) % 8) strs += '\0';
+    const uint32_t len = str_off + (uint32_t)strs.size();
+    for (char ch : {'@', 'U', 'T', 'F'}) t.push_back((uint8_t)ch);
+    be(t, len, 4), be(t, 1, 2), be(t, rows_off, 2), be(t, str_off, 4), be(t, len, 4), be(t, table, 4), be(t, std::size(cols), 2), be(t, row_len, 2), be(t, rows.size(), 4);
+    t.insert(t.end(), body.begin(), body.end());
+    t.insert(t.end(), strs.begin(), strs.end());
+    toc.resize(0x10);  // "TOC ", flags; then the table's size, little-endian
+    for (int i = 0; i < 8; i++) toc[8 + i] = (uint8_t)((uint64_t)t.size() >> (8 * i));
+    toc.insert(toc.end(), t.begin(), t.end());
+    return nullptr;
+}
 static std::shared_ptr<VCpk> build_vcpk(const fs::path& cpk_path, FileH base) {
     const std::string pack = cpk_path.stem().string();
     auto dirs = loose_dirs(pack);
     if (dirs.empty()) return nullptr;
-    std::map<std::string, std::pair<fs::path, std::string>> loose;  // lower-case inner path -> (file, mod name)
+    struct Loose { fs::path first; std::string second, inner; };  // file, mod name, path in the pack as the mod spells it
+    std::map<std::string, Loose> loose;  // by lower-case inner path
     std::error_code ec;
     for (auto& d : dirs)
         for (auto& f : fs::recursive_directory_iterator(d, ec)) {
             if (!f.is_regular_file(ec)) continue;
             auto u8 = fs::relative(f.path(), d, ec).generic_u8string();
-            loose.emplace(lower(std::string((const char*)u8.data(), u8.size())), std::make_pair(f.path(), d.parent_path().parent_path().filename().string()));
+            const std::string inner((const char*)u8.data(), u8.size());
+            loose.emplace(lower(inner), Loose{f.path(), d.parent_path().parent_path().filename().string(), inner});
         }
     if (loose.empty()) return nullptr;
     auto fail = [&](const char* why) { log("fs: loose mods for %s.cpk not used: %s", pack.c_str(), why); return std::shared_ptr<VCpk>(); };
@@ -295,13 +374,25 @@ static std::shared_ptr<VCpk> build_vcpk(const fs::path& cpk_path, FileH base) {
     const Utf::Col *cdir = tu.col("DirName"), *cname = tu.col("FileName"), *cfs = tu.col("FileSize"), *ces = tu.col("ExtractSize"), *coff = tu.col("FileOffset");
     if (!cname || !cfs || !ces || !coff || cname->st != 0x50 || cfs->st != 0x50 || ces->st != 0x50 || coff->st != 0x50)
         return fail("TOC columns not per file");
+    // a pack with one folder (Movie, Effect) names it once for all rows; mod paths may leave it out (the dump does)
+    std::string const_dir = cdir && cdir->st == 0x30 ? tu.str((uint32_t)Utf::be32(tu.b + cdir->pos)) : std::string();
+    if (const_dir == "<NULL>") const_dir.clear();
+    if (!const_dir.empty()) {
+        std::map<std::string, Loose> full;
+        for (auto& [k, f] : loose) {
+            const bool has = k.rfind(lower(const_dir) + "/", 0) == 0;
+            if (!has) f.inner = const_dir + "/" + f.inner;
+            full.emplace(lower(f.inner), f);
+        }
+        loose = std::move(full);
+    }
     auto v = std::make_shared<VCpk>();
     v->base_size = file_size_of(base);
     uint64_t end = (v->base_size + align - 1) / align * align;
     uint8_t* rows = toc.data() + 0x10 + tu.rows_off;
     std::map<std::string, int> per_mod;
     for (uint32_t r = 0; r < tu.nrows; r++) {
-        std::string dir = cdir && cdir->st == 0x50 ? tu.str((uint32_t)tu.get(r, cdir)) : std::string();
+        std::string dir = cdir && cdir->st == 0x50 ? tu.str((uint32_t)tu.get(r, cdir)) : const_dir;
         if (dir == "<NULL>") dir.clear();
         const std::string name = tu.str((uint32_t)tu.get(r, cname)), inner = lower(dir.empty() ? name : dir + "/" + name);
         auto it = loose.find(inner);
@@ -313,20 +404,62 @@ static std::shared_ptr<VCpk> build_vcpk(const fs::path& cpk_path, FileH base) {
         // FileOffset counts from 0x800 here (tools/cpk.py, measured): the file goes to `end`
         uint8_t* row = rows + (size_t)r * tu.row_len;
         Utf::put(row, coff, end - 0x800), Utf::put(row, cfs, sz), Utf::put(row, ces, sz);
-        v->extras.push_back({end, sz, h});
+        v->extras.push_back({end, sz, h, {}, nullptr});
         per_mod[it->second.second]++;
         end = (end + sz + align - 1) / align * align;
         loose.erase(it);
     }
-    for (auto& [inner, f] : loose) log("fs: mod %s: %s is not in %s.cpk: ignored (only files the pack has can be replaced)", f.second.c_str(), inner.c_str(), pack.c_str());
+    // what is left is new to the pack
+    std::vector<NewFile> add;
+    std::vector<VCpk::Extra> add_extras;
+    std::map<std::string, int> add_mod;
+    std::vector<uint8_t> gtoc;
+    uint64_t add_end = end;
+    for (auto& [inner, f] : loose) {
+        auto skip = [&](const char* why) { log("fs: mod %s: new file %s for %s.cpk ignored: %s", f.second.c_str(), f.inner.c_str(), pack.c_str(), why); };
+        if (std::any_of(inner.begin(), inner.end(), [](char ch) { return (unsigned char)ch >= 0x80; })) { skip("letters outside A-Z in the name"); continue; }
+        FileH h = open_ro(f.first);
+        if (h == k_bad_file) { skip("cannot be opened"); continue; }
+        const uint64_t sz = file_size_of(h);
+        if (sz >> 32) { skip("over 4 GB"); continue; }
+        add.push_back({f.inner, add_end, sz});
+        add_extras.push_back({add_end, sz, h, pack + "/" + f.inner, std::make_shared<std::atomic<bool>>(false)});
+        add_mod[f.second]++;
+        add_end = (add_end + sz + align - 1) / align * align;
+    }
+    uint64_t new_toc = 0;  // where the longer TOC goes
+    if (!add.empty()) {
+        const uint64_t goff = hc("GtocOffset"), gsize = hc("GtocSize");
+        const char* why = hc("GtocCrc") ? "the pack checks CRCs" : gsize > (64u << 20) ? "group table too big" : nullptr;
+        for (const char* n : {"TocOffset", "TocSize", "ContentSize", "Files"})
+            if (const Utf::Col* c = hu.col(n); !why && (!c || c->st != 0x50)) why = "header columns missing";
+        if (!why && goff && gsize) {
+            gtoc.resize((size_t)gsize);
+            if (!pread_all(base, goff, gtoc.data(), gtoc.size())) why = "group table unreadable";
+        }
+        if (!why) why = add_files(add, toc, tu, const_dir, gtoc);
+        if (why) log("fs: %zu new files for %s.cpk ignored: %s", add.size(), pack.c_str(), why);
+        else {
+            v->extras.insert(v->extras.end(), add_extras.begin(), add_extras.end());
+            for (auto& [m, k] : add_mod) log("fs: mod %s: %d new file%s in %s.cpk", m.c_str(), k, k == 1 ? "" : "s", pack.c_str());
+            uint8_t* row = head.data() + 0x10 + hu.rows_off;
+            new_toc = add_end, end = (add_end + toc.size() + align - 1) / align * align;
+            Utf::put(row, hu.col("Files"), hc("Files") + add.size());
+            Utf::put(row, hu.col("TocOffset"), new_toc), Utf::put(row, hu.col("TocSize"), toc.size());
+            if (!gtoc.empty()) v->patches.push_back({goff, std::move(gtoc)});
+        }
+    }
     if (v->extras.empty()) return nullptr;
     v->size = end;
-    v->patches.push_back({toc_off, std::move(toc)});
+    v->patches.push_back({new_toc ? new_toc : toc_off, std::move(toc)});
     if (const Utf::Col* cs = hu.col("ContentSize"); cs && cs->st == 0x50) {  // the content now reaches the new end
         const uint64_t content_off = hc("ContentOffset");
         Utf::put(head.data() + 0x10 + hu.rows_off, cs, end - content_off);
         v->patches.push_back({0, std::move(head)});
     }
+    if (const char* d = getenv("NX_VCPK_OUT"))  // debug: the patched tables for tools/tests/cpk_add_check.py
+        for (auto& [po, pb] : v->patches)
+            std::ofstream(fs::path(d) / (pack + "." + std::to_string(po)), std::ios::binary).write((const char*)pb.data(), (std::streamsize)pb.size());
     for (auto& [m, k] : per_mod) log("fs: mod %s: %d loose file%s in %s.cpk", m.c_str(), k, k == 1 ? "" : "s", pack.c_str());
     return v;
 }
@@ -352,7 +485,9 @@ static uint32_t vread(const VCpk& v, FileH h, uint64_t off, uint32_t buf, uint32
     }
     for (auto& e : v.extras) {
         const uint64_t a = std::max(off, e.off), b = std::min(off + n, e.off + e.size);
-        if (a < b && !pread_all(e.h, a - e.off, tmp.data() + (a - off), (size_t)(b - a))) return RES_FAIL;
+        if (a >= b) continue;
+        if (!pread_all(e.h, a - e.off, tmp.data() + (a - off), (size_t)(b - a))) return RES_FAIL;
+        if (e.seen && !e.seen->exchange(true)) log("fs: new file read: %s", e.name.c_str());
     }
     memcpy(GPTR(buf), tmp.data(), n);
     *got = n;
