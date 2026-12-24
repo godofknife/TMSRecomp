@@ -470,6 +470,10 @@ A mod is a folder `<game files>\mods\<ModName>\` (LayeredFS style); the launcher
   | Text and choices | `cpk\pack_031_message\Message\USen\Event\my_scene.msbt` | `evtLoadMessage("Event/my_scene.msbt")`, `SetMessage`, `ShowSelectorOneShot` |
   | Voice | `cpk\pack_040_sound\Sound\Voice\Jp\<name>.adx` | the voice name in the line's `.msbt` entry |
 
+  Pictures drawn straight on the screen (`TM_GetTexID(table, group, number)`, `TM_LoadTexture`, `TM_DrawStart`) are listed
+  in tables: table 9 is `pack_999_etc_om\TMTable\_US\TmTable_Event_Image.tbl`. `tools/tm_add_image.py` adds your picture to a
+  copy of that table and prints its number.
+
   A movie without its subtitle `.msbt` crashes the game (the game never checks for it): copy an existing one. A good
   start is a copy of a small scene, for example `Event\bustup\m1036_02\event.lua`, under a new name. To start it, change
   a script the game runs, such as `default_in` in a map's `event.lua`. `AtPrintf("text\n")` writes to `nx.log`.
