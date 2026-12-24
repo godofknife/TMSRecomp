@@ -192,3 +192,4 @@
 0x0027fdb8 btl_proc_update  # (root): update of the battle process tree (actions, commands, turn flow; vt+8 = 0x280514): states do their work and hand over once per call
 0x004637d8 btl_wipe_update  # (wipe object, vtable 0x7e5b04): battle start transition; state +0x5e4 (3 = frozen screen, counter +0x5e8 to 9; 4, 5 = green lines), +0x5f0 = the battle scene may start (polled by 0x290808)
 0x0040b9e4 player_state_update  # (state machine at field player +0x274): +8 state object (vt+0x14 update, +0x18 exit), +0x10 player, +0x18 += 1 per call
+0x004113c0 player_stick_sample  # (stick history at field player manager +0x94, read the pad?): adds one entry {lx, ly, rx, ry, length}; +4 newest, +8 mask; limits +0x150 walk, +0x154 run

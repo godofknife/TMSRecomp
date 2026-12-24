@@ -269,6 +269,7 @@ static std::atomic<int> g_fs_request{0};  // control file "fs" (rigs)
 std::atomic<int> g_shot_request{0}, g_drawlog_request{0}, g_rt_request{0}, g_user_shot{0};  // g_user_shot: F12
 static int g_ctl_stick[4];  // NX_CONTROL lx ly rx ry, valid until g_ctl_stick_until
 static uint64_t g_ctl_stick_until[2];
+static struct { int x, y; uint64_t t0, ramp, until; } g_ctl_flick;  // "flick x y ramp ms": left stick from 0 to x, y in ramp ms, held to ms
 static uint64_t control_buttons(uint64_t now) {
     static const char* path = getenv("NX_CONTROL");
     static long done = 0;  // bytes consumed
@@ -342,6 +343,11 @@ static uint64_t control_buttons(uint64_t now) {
                             unsigned pa = 0, pv = 0;
                             if (sscanf(cmd.c_str() + 5, "%x %x", &pa, &pv) == 2) { log("poke %08x: %02x -> %02x", pa, ld8(pa), pv); st8(pa, pv); }
                         }
+                        else if (cmd.rfind("flick ", 0) == 0) {
+                            int x = 0, y = 0, ramp = 0, ms = 0;
+                            sscanf(cmd.c_str() + 6, "%d %d %d %d", &x, &y, &ramp, &ms);
+                            g_ctl_flick = {x, y, now, (uint64_t)std::max(ramp, 1), now + ms};
+                        }
                         else if (cmd.rfind("ls ", 0) == 0 || cmd.rfind("rs ", 0) == 0) {
                             int s = cmd[0] == 'r', x = 0, y = 0, ms = 0;
                             sscanf(cmd.c_str() + 3, "%d %d %d", &x, &y, &ms);
@@ -391,6 +397,10 @@ static uint64_t scripted_buttons() {
     m |= control_buttons(now);
     for (int s = 0; s < 2; s++)
         if (now >= g_ctl_stick_until[s]) g_ctl_stick[2 * s] = g_ctl_stick[2 * s + 1] = 0;
+    if (now < g_ctl_flick.until) {
+        const double k = std::min(1.0, (double)(now - g_ctl_flick.t0) / g_ctl_flick.ramp);
+        g_ctl_stick[0] = (int)(g_ctl_flick.x * k), g_ctl_stick[1] = (int)(g_ctl_flick.y * k);
+    }
     return m;
 }
 

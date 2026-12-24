@@ -21,7 +21,7 @@ $date = Get-Date -Format "yyyyMMdd"
 # README must name the release version everywhere (the WARNING banner was left at an old version in 0.2.2 and 0.2.3)
 $ver = [regex]::Match((Get-Content "$root\runtime\src\settings.h" -Raw), 'k_version\[\] = "([0-9.]+)"').Groups[1].Value
 $readme = Get-Content "$root\README.md" -Raw
-foreach ($need in "**v$ver beta.**", "What's new in v$ver") { if (-not $readme.Contains($need)) { throw "README.md lacks '$need' (k_version $ver): update the WARNING banner / What's new" } }
+foreach ($need in "**v$ver.**", "What's new in v$ver") { if (-not $readme.Contains($need)) { throw "README.md lacks '$need' (k_version $ver): update the WARNING banner / What's new" } }
 $stage = Join-Path $env:TEMP "tmsr_package\TMSRecomp"
 if (Test-Path (Split-Path $stage)) { Remove-Item (Split-Path $stage) -Recurse -Force }
 New-Item -ItemType Directory -Force $stage | Out-Null

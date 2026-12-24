@@ -1,3 +1,4 @@
+#include <bit>
 #include <chrono>
 // nn::oe, nn::account, nn::time, nn::diag, nv::, glslc: the application-facing services main imports.
 // Hooked at the nn:: API level (the SDK's IPC clients behind them are never reached).
@@ -1194,6 +1195,44 @@ HLE_FN(btl_wipe_update, "btl_wipe_update") {
     c->r[0] = call_unhooked(c, "btl_wipe_update", {o});
     if (st == 1 && ld32(o + 0x5e4) != 1) start = g_tick30;
     if (g_task_log && ld32(o + 0x5e4) != st) log("wipe: state %u -> %u", st, ld32(o + 0x5e4));
+}
+// Field player's stick history (ring: +4 newest index, +8 size - 1, entries of 5 floats from +0xc: lx ly rx ry length). The states
+// count its entries: one between +0x150 and +0x154 = walk, one from +0x154 = run, 4 below +0x150 = stop. One entry per frame made
+// that depend on the frame rate: at 120 fps a flick of the stick after a sword strike always passed the walk range, so the player
+// went strike -> walk -> run. A character blends two actions only, so the second change dropped the strike's pose at once (the
+// sword snapped down, #36). Entries now stand for 30 Hz ticks. Between ticks the newest one takes the stick's direction, and its
+// length only when that means run, so a full tilt still starts at once. A stick on its way out (from rest, first tick or > 0.1 more than at the
+// last tick) counts as at rest for up to 3 ticks, else most flicks still passed the walk range (the Switch does that too, in
+// about half of them). NX_STICK30=0 = old behaviour (debug).
+HLE_FN(player_stick_sample, "player_stick_sample") {
+    const uint32_t s = c->r[0], arg = c->r[1];
+    static const bool on = !getenv("NX_STICK30") || atoi(getenv("NX_STICK30")) != 0;
+    const uint32_t newest = ld32(s + 4);
+    const bool hold = on && fps_setting() != 30 && !tick_due(s + 1) && newest <= ld32(s + 8);
+    auto entry = [&](uint32_t i) { return s + 0xc + i * 20; };
+    if (!hold) {
+        static float last = 0;  // length at the last tick
+        static int waits = 0;
+        const bool rest = newest <= ld32(s + 8) && std::bit_cast<float>(ld32(entry(newest) + 16)) <= std::bit_cast<float>(ld32(s + 0x150));
+        call_unhooked(c, "player_stick_sample", {s, arg});
+        if (!on || fps_setting() == 30 || ld32(s + 4) > ld32(s + 8)) return;
+        const uint32_t e = entry(ld32(s + 4)) + 16;
+        const float len = std::bit_cast<float>(ld32(e));
+        const bool walk = len > std::bit_cast<float>(ld32(s + 0x150)) && len < std::bit_cast<float>(ld32(s + 0x154));
+        if (rest && walk && (last <= std::bit_cast<float>(ld32(s + 0x150)) || len > last + 0.1f) && waits < 3) waits++, st32(e, 0);
+        else waits = 0;
+        last = len;
+        return;
+    }
+    uint32_t keep[5];
+    const uint32_t next = (newest + 1) & ld32(s + 8);
+    memcpy(keep, GPTR(entry(next)), sizeof keep);
+    call_unhooked(c, "player_stick_sample", {s, arg});
+    const uint32_t len = ld32(entry(next) + 16), run = ld32(s + 0x154);
+    for (int i = 0; i < 4; i++) st32(entry(newest) + 4 * i, ld32(entry(next) + 4 * i));
+    if (std::bit_cast<float>(len) >= std::bit_cast<float>(run)) st32(entry(newest) + 16, len);
+    memcpy(GPTR(entry(next)), keep, sizeof keep);
+    st32(s + 4, newest);
 }
 // NX_TASK_LOG=1 (debug, #36): the field player's states and how long each took
 HLE_FN(player_state_update, "player_state_update") {
@@ -2582,8 +2621,21 @@ DRAW_TASK(result_parts_update)
 DRAW_TASK(levelup_parts_update)
 DRAW_TASK(result_bg_parts_update)
 HLE_FN(party_hud_update, "party_hud_update") {
-    if ((fps_setting() != 30 && !ui_tick_due(c->r[0])) || gate30_skip(2, c->r[0])) { c->r[0] = 1; return; }
-    c->r[0] = call_unhooked(c, "party_hud_update", {c->r[0]});
+    const uint32_t h = c->r[0];
+    // SPECIAL gauge (hud +0x5bc): the end of its bar blinks over 10 steps of +0x20. A pulse, not a movement: always the
+    // Switch's pace (3 blinks a second), also with the UI at 60 Hz (#36, 6 a second before).
+    static std::unordered_map<uint32_t, uint32_t> blink;
+    static uint32_t calls = 0, runs = 0, steps = 0;  // NX_TASK_LOG=1 (debug, #36): its steps per second, all HUD objects
+    static double t0 = 0;
+    if (g_task_log && (calls++, g_ui_time - t0 >= 1)) {
+        log("sp blink: hud %08x %u calls %u runs %u steps in %.2f s", h, calls, runs, steps, g_ui_time - t0);
+        t0 = g_ui_time, calls = runs = steps = 0;
+    }
+    if ((fps_setting() != 30 && !ui_tick_due(h)) || gate30_skip(2, h)) { c->r[0] = 1; return; }
+    const uint32_t s = ld32(h + 0x5dc);
+    c->r[0] = call_unhooked(c, "party_hud_update", {h});
+    if (fps_setting() != 30 && rt::ui_speed() == 60 && !tick_on(blink, g_tick_ui30, h)) st32(h + 0x5dc, s);
+    runs++, steps += ld32(h + 0x5dc) != s;
 }
 
 // Pad key repeat counts 30 Hz frames too: at the end of each pad read (pad manager 0x54d73c, also 0x54e9e8) pad_repeat
@@ -3097,6 +3149,15 @@ HLE_FN(chr_motion_update, "chr_motion_update") {
     memcpy(&lit, &lit_bits, 4);
     const float dt = c->vr.f[0] * lit;
     blend_log(ch, true);
+    if (g_task_log) {  // #36: an old pose (+0x11f4) dropped before its blend ended = visible snap
+        static std::unordered_map<uint32_t, std::array<uint32_t, 2>> was;
+        static std::mutex mx;
+        std::lock_guard lock(mx);
+        const uint32_t now = ld32(ch + 0x11f0), old = ld32(ch + 0x11f4);
+        auto& w = was[ch];
+        if ((int32_t)w[1] >= 0 && now != w[0] && old == w[0] && now != w[1]) log("[blend] chr %08x cut: action %d dropped (%d -> %d)", ch, w[1], old, now);
+        w = {now, old};
+    }
     if (getenv("NX_BLEND_LOG") && ld32(ch + 0x11f8) != 0x3f800000) log("[blend] chr %08x dt %.5f step %08x", ch, dt, ld32(ch + 0x11fc));
     struct After { uint32_t ch; ~After() { blend_log(ch, false); } } after{ch};
     if (fps_setting() == 30 || dt <= 0) { call_unhooked(c, "chr_motion_update", {ch}); return; }

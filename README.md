@@ -40,9 +40,9 @@ into an ordinary Windows x64 program, and its graphics run on Vulkan. There is n
 > your own discretion.
 
 > [!WARNING]
-> **v0.2.8 beta.** It is tested up to chapter 3 with
-> saving and loading, on NVIDIA RTX and AMD Radeon (desktop and handheld), a GeForce 920MX laptop and Steam Deck.
-> **Anything after that is unknown territory**, as are Intel GPUs and other Linux PCs: bug reports are very welcome.
+> **v1.0.0.** First stable release. The creator has played it until end-game, with
+> saving and loading. It is tested on NVIDIA RTX and AMD Radeon (desktop and handheld), a GeForce 920MX laptop and Steam Deck.
+> Intel GPUs and other Linux PCs are less tested: bug reports are very welcome.
 
 *TMSRecomp is not affiliated with, endorsed or sponsored by Nintendo, ATLUS, SEGA or Intelligent Systems. Tokyo Mirage
 Sessions #FE Encore and all related names, characters and assets are trademarks and copyrights of their owners.*
@@ -63,7 +63,7 @@ Sessions #FE Encore and all related names, characters and assets are trademarks 
 ## Contents
 
 - [Features](#features)
-- [What's new in v0.2.8](#whats-new-in-v028)
+- [What's new in v1.0.0](#whats-new-in-v100)
 - [Requirements](#requirements)
 - [Installing and playing](#installing-and-playing)
 - [Updating](#updating)
@@ -167,7 +167,23 @@ Sessions #FE Encore and all related names, characters and assets are trademarks 
 - Copy system info and open the last log for bug reports.
 - The window icon and the Play page picture come from your own game (the NSP's icon and your title screen).
 
-## What's new in v0.2.8
+## What's new in v1.0.0
+
+First stable release.
+
+- **Fixed (issue #36, thanks Bighead-SMZ):** battles above 30 FPS keep the Switch's pace. The frozen picture at the battle
+  start, the pauses between hits and the hand-over to the next action were up to 4 times too short at 120 FPS.
+- **Fixed (issue #36):** the sword no longer snaps down when you flick the stick after a sword strike. A flick was read as
+  walk first and run after it, which cut the strike's animation off.
+- **Fixed (issue #36):** the end of the SPECIAL gauge blinks at the Switch's pace (3 times a second) at every frame rate and
+  with both UI animation speeds.
+- **New launcher setting:** Display & FPS > **UI animation speed**. 60 Hz (default) or Switch, the original pace.
+- **Fixed (issue #37):** a game folder with `#` or `;` in its path works. Picking the folder again replaces the old one.
+- **Mods can add new files (issue #38, thanks gaprelrose-sketch):** scripts, movies, picture scenes and sounds, not only
+  replace them. `tools/tm_add_image.py` adds pictures to the game's image tables. See [Mods](#mods).
+- This update changes the game code: after **Update**, the Setup page rebuilds `game.dll` by itself (a few minutes).
+
+### v0.2.8
 
 - **Fixed (issues #34 and #31, thanks Anon7899):** random 17–56 s map loads on Linux / Steam Deck. Creating or
   destroying graphics objects waited for the render thread on every object; they are now queued in order, restoring
@@ -527,7 +543,7 @@ level instead of +10%. Enemy HP and stats are the same on every difficulty.
 
 ## Known issues
 
-- Tested from the start up to chapter 3 only; later chapters may have problems nobody has seen yet.
+- The creator has played from the start until end-game. Side content may still have problems nobody has seen yet.
 - Tested on NVIDIA RTX and AMD Radeon (RX 7800 XT, Legion Go S); Linux on one NVIDIA GTX 1650. Intel GPUs and the
   Steam Deck are untested.
 - Only the base game 1.0.0 without update is supported.
