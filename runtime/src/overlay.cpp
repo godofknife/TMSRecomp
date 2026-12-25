@@ -1,6 +1,7 @@
-// In-game settings menu and the title screen's exit, drawn over the game window in a layered popup (per-pixel alpha
-// through UpdateLayeredWindow, Direct2D + DirectWrite into a DIB; the swapchain is not touched). The UI thread calls
-// overlay_update with the host pad state every loop; while a menu is open the game gets no buttons.
+// In-game settings menu, backlog, and hint pills (Direct2D + DirectWrite on Windows, cairo + pango on Linux),
+// blended into the Vulkan frame via frame_overlay (no Win32 WS_EX_LAYERED popup HWNDs, avoiding DWM Direct-Flip
+// black flashes on Intel UHD in borderless fullscreen, issue #40). The UI thread calls overlay_update every loop;
+// while a menu is open the game gets no buttons.
 // Open / close: F1, or L3 + R3 together (both sticks pressed in). Title screen: (-) opens "Exit the game?"; camp menu
 // (Y in the field): (-) opens Return to Title / Quit Game / Cancel.
 #include "plat.h"
@@ -10,10 +11,10 @@
 #else
 #include <SDL3/SDL.h>
 #include "draw_linux.h"
+#endif
 #include <climits>
 #include <memory>
 #include <mutex>
-#endif
 
 #include <algorithm>
 #include <atomic>
@@ -592,13 +593,16 @@ void overlay_apply_setting(const wchar_t* name, int choice) {
 }
 
 // ------------------------------------------------------------------------------------------------ drawing
+static std::mutex g_layer_lock;
+static int g_layer_win_w = 0, g_layer_win_h = 0;  // window client size the layers were laid out for (g_layer_lock)
 #ifdef _WIN32
 struct Layer {
-    HWND hwnd = nullptr;
     HDC mem = nullptr;
-    HBITMAP bmp = nullptr;
-    int w = 0, h = 0;
+    HBITMAP bmp_gdi = nullptr;
+    void* bits = nullptr;
+    int x = 0, y = 0, w = 0, h = 0;  // in window client pixels
     bool shown = false;
+    std::shared_ptr<const SubsBitmap> bmp;  // what frame_overlay blends (g_layer_lock)
 };
 static ID2D1Factory* g_d2d;
 static IDWriteFactory* g_dw;
@@ -610,48 +614,46 @@ static bool init_d2d() {
     if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), (IUnknown**)&g_dw))) return false;
     D2D1_RENDER_TARGET_PROPERTIES p = D2D1::RenderTargetProperties(
         D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
-    return SUCCEEDED(g_d2d->CreateDCRenderTarget(&p, &g_rt));
+    if (FAILED(g_d2d->CreateDCRenderTarget(&p, &g_rt))) return false;
+    g_rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    return true;
 }
 
 static void layer_hide(Layer& l) {
-    if (l.hwnd && l.shown) ShowWindow(l.hwnd, SW_HIDE);
+    std::lock_guard<std::mutex> lk(g_layer_lock);
     l.shown = false;
+    l.bmp = nullptr;
 }
 
-// Draws with fn into a w x h layer at screen (x, y) over the game window.
+// Draws with fn into a w x h layer at window client (x, y); blended into the frame by frame_overlay (issue #40).
 template <class F>
 static void layer_show(Layer& l, int x, int y, int w, int h, F fn) {
-    if (!l.hwnd) {
-        WNDCLASSW wc{};
-        wc.lpfnWndProc = DefWindowProcW;
-        wc.hInstance = GetModuleHandleW(nullptr);
-        wc.lpszClassName = L"TMSRecompOverlay";
-        RegisterClassW(&wc);  // fails harmlessly the second time
-        l.hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, wc.lpszClassName,
-                                 L"", WS_POPUP, 0, 0, 1, 1, (HWND)g_game_hwnd, nullptr, wc.hInstance, nullptr);
-    }
-    if (l.w != w || l.h != h) {
-        if (l.bmp) DeleteObject(l.bmp);
+    if (w <= 0 || h <= 0) return;
+    if (!l.bmp_gdi || l.w != w || l.h != h) {
+        if (l.bmp_gdi) DeleteObject(l.bmp_gdi), l.bmp_gdi = nullptr, l.bits = nullptr;
         if (!l.mem) l.mem = CreateCompatibleDC(nullptr);
         BITMAPINFO bi{};
         bi.bmiHeader = {sizeof(BITMAPINFOHEADER), w, -h, 1, 32, BI_RGB};
-        void* bits;
-        l.bmp = CreateDIBSection(l.mem, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
-        SelectObject(l.mem, l.bmp);
-        l.w = w, l.h = h;
+        l.bmp_gdi = CreateDIBSection(l.mem, &bi, DIB_RGB_COLORS, &l.bits, nullptr, 0);
+        if (!l.bmp_gdi || !l.bits) return;
+        SelectObject(l.mem, l.bmp_gdi);
     }
     RECT r{0, 0, w, h};
     g_rt->BindDC(l.mem, &r);
     g_rt->BeginDraw();
     g_rt->Clear(D2D1::ColorF(0, 0, 0, 0));
     fn();
-    g_rt->EndDraw();
-    POINT pos{x, y}, zero{0, 0};
-    SIZE size{w, h};
-    BLENDFUNCTION bf{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
-    UpdateLayeredWindow(l.hwnd, nullptr, &pos, &size, l.mem, &zero, 0, &bf, ULW_ALPHA);
-    if (!l.shown) SetWindowPos(l.hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
-    l.shown = true;
+    if (FAILED(g_rt->EndDraw())) return;
+    GdiFlush();
+    auto b = std::make_shared<SubsBitmap>();
+    b->w = (uint32_t)w, b->h = (uint32_t)h;
+    b->rgba.resize((size_t)w * h);
+    const uint32_t* s = (const uint32_t*)l.bits;
+    for (size_t i = 0, n = (size_t)w * h; i < n; i++)
+        b->rgba[i] = (s[i] & 0xff00ff00u) | ((s[i] >> 16) & 0xffu) | ((s[i] & 0xffu) << 16);  // BGRA -> RGBA
+    std::lock_guard<std::mutex> lk(g_layer_lock);
+    l.x = x, l.y = y, l.w = w, l.h = h, l.shown = true;
+    l.bmp = b;
 }
 
 static void text(const wchar_t* s, float x, float y, float w, float h, float size, D2D1::ColorF color,
@@ -698,8 +700,6 @@ struct Layer {
     bool shown = false;
     std::shared_ptr<const SubsBitmap> bmp;  // what frame_overlay blends (g_layer_lock)
 };
-static std::mutex g_layer_lock;
-static int g_layer_win_w = 0, g_layer_win_h = 0;  // the window size the layers were laid out for (g_layer_lock)
 static cairo_t* g_cr;
 
 static bool init_d2d() { return true; }
@@ -881,14 +881,18 @@ bool overlay_update(void* hwnd, uint64_t buttons, int ly, bool f1, bool tab) {
     RECT cr;
     GetClientRect((HWND)hwnd, &cr);
     POINT org{0, 0};
-    ClientToScreen((HWND)hwnd, &org);
     const float s = std::max(0.5f, (cr.bottom - cr.top) / 1080.0f);
     // the game's 16:9 area in the window: the picture (16:9 x aspect factor) fitted with bars by vk fit_blit, its 16:9
     // middle (ultrawide); the pill sits there, not in a black bar (user 21:9 test s104)
     const float pa = 16.0f / 9 * vk::wide_factor(), cw_ = (float)cr.right, ch_ = (float)cr.bottom;
     const float ph = std::fabs(cw_ / ch_ - pa) < pa * 0.01f ? ch_ : std::min(ch_, cw_ / pa);
     const int ui_left = (int)((cw_ - std::min(cw_, ph * 16 / 9)) / 2), ui_bottom = (int)((ch_ + ph) / 2);
-    const bool visible = IsWindowVisible((HWND)hwnd) && !IsIconic((HWND)hwnd);
+    const bool visible = cr.right > 0 && cr.bottom > 0 && IsWindowVisible((HWND)hwnd) && !IsIconic((HWND)hwnd);
+    {
+        std::lock_guard<std::mutex> lk(g_layer_lock);
+        if (g_layer_win_w != cr.right || g_layer_win_h != cr.bottom) dirty = true;  // a new size: lay out again
+        g_layer_win_w = cr.right, g_layer_win_h = cr.bottom;
+    }
 #else
     // layers in window pixels from the window's corner: frame_overlay maps them onto the frame
     int ww = 0, wh = 0;
@@ -1057,77 +1061,65 @@ bool overlay_update(void* hwnd, uint64_t buttons, int ly, bool f1, bool tab) {
     return menu || confirm || swallow || backlog;
 }
 
-#ifdef _WIN32
-// the subtitles and the P5 battle command panel (p5ui.cpp) as one bitmap (premultiplied, union of both rects)
+// The present path's overlay for a fw x fh frame: subtitles, P5 battle panel, and the menu / hint / backlog layers
+// (laid out in window client pixels, mapped through fit_blit's picture rect into the frame), as one premultiplied
+// RGBA bitmap. Rebuilt only when one of them or the sizes change.
 std::shared_ptr<const SubsBitmap> frame_overlay(uint32_t fw, uint32_t fh) {
     auto subs = subs_frame(fw, fh);
     auto p5 = p5_panel(fw, fh);
-    if (!p5) return subs;
-    if (!subs) return p5;
-    static std::mutex m;
-    std::lock_guard<std::mutex> lk(m);
-    static std::shared_ptr<const SubsBitmap> cached, cs, cp;
-    if (cached && cs == subs && cp == p5) return cached;
-    auto b = std::make_shared<SubsBitmap>();
-    b->x = std::min(subs->x, p5->x), b->y = std::min(subs->y, p5->y);
-    b->w = std::max(subs->x + subs->w, p5->x + p5->w) - b->x, b->h = std::max(subs->y + subs->h, p5->y + p5->h) - b->y;
-    b->rgba.assign((size_t)b->w * b->h, 0);
-    for (const SubsBitmap* s : {p5.get(), subs.get()})
-        for (uint32_t y = 0; y < s->h; y++)
-            for (uint32_t x = 0; x < s->w; x++) {
-                const uint32_t src = s->rgba[(size_t)y * s->w + x], a = src >> 24;
-                if (!a) continue;
-                uint32_t& d = b->rgba[(size_t)(s->y - b->y + y) * b->w + (s->x - b->x + x)];
-                uint32_t r = 0;
-                for (int k = 0; k < 32; k += 8) r |= std::min(255u, ((src >> k) & 255) + ((d >> k) & 255) * (255 - a) / 255) << k;
-                d = r;
-            }
-    cached = b, cs = subs, cp = p5;
-    return cached;
-}
-#else
-// The present path's overlay for a fw x fh frame: the subtitles plus the menu layers (laid out in window pixels, scaled
-// to the frame when it has another size), as one bitmap. Rebuilt only when one of them changed.
-std::shared_ptr<const SubsBitmap> frame_overlay(uint32_t fw, uint32_t fh) {
-    auto subs = subs_frame(fw, fh);
     int ww, wh;
     struct Placed { std::shared_ptr<const SubsBitmap> b; int x, y; };
     std::vector<Placed> parts;
     {
         std::lock_guard<std::mutex> lk(g_layer_lock);
-        for (Layer* l : {&g_menu_layer, &g_hint_layer})
+        for (Layer* l : {&g_log_prompt_layer, &g_backlog_layer, &g_menu_layer, &g_hint_layer})
             if (l->shown && l->bmp) parts.push_back({l->bmp, l->x, l->y});
         ww = g_layer_win_w, wh = g_layer_win_h;
     }
-    if (parts.empty()) return subs;
+    if (parts.empty()) {
+        if (!p5) return subs;
+        if (!subs) return p5;
+    }
     static std::mutex m;
     std::lock_guard<std::mutex> lk(m);  // two present paths (staging slots, screenshots) may ask at once
-    static std::shared_ptr<const SubsBitmap> cached, cached_subs;
+    static std::shared_ptr<const SubsBitmap> cached, cached_subs, cached_p5;
     static std::vector<const SubsBitmap*> cached_parts;
     static uint32_t cached_w = 0, cached_h = 0;
+    static int cached_ww = 0, cached_wh = 0;
     std::vector<const SubsBitmap*> keys;
     for (auto& p : parts) keys.push_back(p.b.get());
-    if (cached && cached_subs == subs && cached_parts == keys && cached_w == fw && cached_h == fh) return cached;
-    const float sx = ww > 0 ? (float)fw / ww : 1.f, sy = wh > 0 ? (float)fh / wh : 1.f;
+    if (cached && cached_subs == subs && cached_p5 == p5 && cached_parts == keys &&
+        cached_w == fw && cached_h == fh && cached_ww == ww && cached_wh == wh)
+        return cached;
+    // Match vk.cpp fit_blit: map window client pixels into the fitted fw x fh picture rect inside ww x wh.
+    double ox = 0, oy = 0, pw = ww, ph = wh;
+    if (ww > 0 && wh > 0 && fw > 0 && fh > 0) {
+        const double sc = std::min((double)ww / fw, (double)wh / fh);
+        pw = lround(fw * sc), ph = lround(fh * sc);
+        if (pw * 100 >= ww * 99 && ph * 100 >= wh * 99) pw = ww, ph = wh;
+        ox = (ww - pw) * 0.5, oy = (wh - ph) * 0.5;
+    }
+    const float sx = pw > 0 ? (float)(fw / pw) : 1.f, sy = ph > 0 ? (float)(fh / ph) : 1.f;
     struct R { int x0, y0, x1, y1; };
-    std::vector<R> rs;
+    std::vector<R> rs, fulls;
     R u{INT_MAX, INT_MAX, INT_MIN, INT_MIN};
-    auto add = [&](R r) {
-        r.x0 = std::clamp(r.x0, 0, (int)fw), r.x1 = std::clamp(r.x1, 0, (int)fw);
-        r.y0 = std::clamp(r.y0, 0, (int)fh), r.y1 = std::clamp(r.y1, 0, (int)fh);
+    auto add = [&](R full) {
+        fulls.push_back(full);
+        R r{std::clamp(full.x0, 0, (int)fw), std::clamp(full.y0, 0, (int)fh),
+            std::clamp(full.x1, 0, (int)fw), std::clamp(full.y1, 0, (int)fh)};
         rs.push_back(r);
-        if (r.x1 > r.x0 && r.y1 > r.y0) u = {std::min(u.x0, r.x0), std::min(u.y0, r.y0), std::max(u.x1, r.x1), std::max(u.y1, r.y1)};
+        if (r.x1 > r.x0 && r.y1 > r.y0)
+            u = {std::min(u.x0, r.x0), std::min(u.y0, r.y0), std::max(u.x1, r.x1), std::max(u.y1, r.y1)};
     };
+    if (p5) add({(int)p5->x, (int)p5->y, (int)(p5->x + p5->w), (int)(p5->y + p5->h)});
     if (subs) add({(int)subs->x, (int)subs->y, (int)(subs->x + subs->w), (int)(subs->y + subs->h)});
-    for (auto& p : parts) add({(int)(p.x * sx), (int)(p.y * sy), (int)((p.x + p.b->w) * sx), (int)((p.y + p.b->h) * sy)});
-    if (u.x1 <= u.x0 || u.y1 <= u.y0) return subs;
+    for (auto& p : parts)
+        add({(int)lround((p.x - ox) * sx), (int)lround((p.y - oy) * sy),
+             (int)lround((p.x + (int)p.b->w - ox) * sx), (int)lround((p.y + (int)p.b->h - oy) * sy)});
+    if (u.x1 <= u.x0 || u.y1 <= u.y0) return nullptr;
     auto out = std::make_shared<SubsBitmap>();
     out->x = (uint32_t)u.x0, out->y = (uint32_t)u.y0, out->w = (uint32_t)(u.x1 - u.x0), out->h = (uint32_t)(u.y1 - u.y0);
     out->rgba.assign((size_t)out->w * out->h, 0);
-    // the unscaled rectangle of each part (the source size): scale back into it with nearest samples
-    std::vector<std::pair<uint32_t, uint32_t>> src_size;
-    if (subs) src_size.push_back({subs->w, subs->h});
-    for (auto& p : parts) src_size.push_back({p.b->w, p.b->h});
     auto blend = [&](const SubsBitmap& b, const R& r, const R& full) {  // premultiplied "over"
         const int fwid = full.x1 - full.x0, fhgt = full.y1 - full.y0;
         if (fwid <= 0 || fhgt <= 0) return;
@@ -1148,17 +1140,11 @@ std::shared_ptr<const SubsBitmap> frame_overlay(uint32_t fw, uint32_t fh) {
         }
     };
     size_t i = 0;
-    if (subs) {
-        const R full{(int)subs->x, (int)subs->y, (int)(subs->x + subs->w), (int)(subs->y + subs->h)};
-        blend(*subs, rs[i++], full);
-    }
-    for (auto& p : parts) {
-        const R full{(int)(p.x * sx), (int)(p.y * sy), (int)((p.x + p.b->w) * sx), (int)((p.y + p.b->h) * sy)};
-        blend(*p.b, rs[i++], full);
-    }
-    cached = out, cached_subs = subs, cached_parts = keys, cached_w = fw, cached_h = fh;
+    if (p5) blend(*p5, rs[i], fulls[i]), i++;
+    if (subs) blend(*subs, rs[i], fulls[i]), i++;
+    for (auto& p : parts) blend(*p.b, rs[i], fulls[i]), i++;
+    cached = out, cached_subs = subs, cached_p5 = p5, cached_parts = keys;
+    cached_w = fw, cached_h = fh, cached_ww = ww, cached_wh = wh;
     return out;
 }
-#endif
-
 }  // namespace rt

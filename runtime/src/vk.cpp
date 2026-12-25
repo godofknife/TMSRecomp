@@ -2514,17 +2514,44 @@ void backend_present(Texture* t) {
     const VkSemaphore rend = sem(rend_sems[idx]);
     g_block_part[0] = std::max(g_block_part[0], ms_since(t_block));
     auto t_part = std::chrono::steady_clock::now();
+    // Issue #39: single-queue GPUs (Intel / AMD) skipped present_async's post passes (subtitles, P5 panel, Linux F1
+    // menu, FSR 1, sharpening). Stage into g_staged[g_slot] (idle: begin() waited for g_slot) only when needed.
+    const bool up = upscale_wanted(src);
+    uint32_t ow = up ? g_swap_extent.width : src->w, oh = up ? g_swap_extent.height : src->h;
+    if (up) {
+        const double s = std::min((double)ow / src->w, (double)oh / src->h);
+        const uint32_t w = (uint32_t)lround(src->w * s), h = (uint32_t)lround(src->h * s);
+        if (w * 100 < ow * 99 || h * 100 < oh * 99) ow = w, oh = h;
+    }
+    auto subs = rt::frame_overlay(ow, oh);
+    const bool sharp = rt::sharpen_setting() > 0 && src->view;
+    Image* blit_src = src;
+    if ((up || sharp || subs) && src->format == VK_FORMAT_R8G8B8A8_UNORM) {
+        Image& st = g_staged[g_slot].img;
+        if (st.w != ow || st.h != oh || st.format != src->format) make_staging(st, ow, oh, src->format);
+        if (up) upscale(g_slot, src, st);
+        else if (!sharpen(g_slot, src, st)) {
+            transition(g_cb, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            transition(g_cb, &st, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+            VkImageCopy c{};
+            c.srcSubresource = c.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            c.extent = {src->w, src->h, 1};
+            vkCmdCopyImage(g_cb, src->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, st.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+        }
+        overlay_subs(g_slot, st, subs);
+        blit_src = &st;
+    }
     Image dst;
     dst.image = g_swap_images[idx];
-    transition(g_cb, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    transition(g_cb, blit_src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     transition(g_cb, &dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     // NVN's window origin is lower-left (SetWindowOriginMode 1 = upper-left?): flip if the image comes out upside down
     VkImageBlit b{};
     b.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    b.srcOffsets[1] = {(int32_t)src->w, (int32_t)src->h, 1};
+    b.srcOffsets[1] = {(int32_t)blit_src->w, (int32_t)blit_src->h, 1};
     b.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    fit_blit(g_cb, dst.image, src->w, src->h, b);
-    vkCmdBlitImage(g_cb, src->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+    fit_blit(g_cb, dst.image, blit_src->w, blit_src->h, b);
+    vkCmdBlitImage(g_cb, blit_src->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                    1, &b, VK_FILTER_LINEAR);
     transition(g_cb, &dst, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     if (wait_gpu) end_and_wait(acq, rend);
