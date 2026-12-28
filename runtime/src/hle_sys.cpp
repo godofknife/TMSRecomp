@@ -1052,7 +1052,26 @@ HLE_FN(cam_proj_update, "cam_proj_update") {
             st32(p + 0xa4, w);
         }
     }
+    const uint32_t from = c->r[14] == 0x57b504 ? ld32(c->r[13] + 4) : 0;  // before the call: it changes r14
     call_unhooked(c, "cam_proj_update", {p});
+    // Battle HUD placed over units (#41): "!" marker + HP bar (0x303290), damage popup (0x2ee3c0), target panel (0x3042b0)
+    // project a 3D point to 1280 x 720, but the HUD is drawn 16:9 in the middle of the wide picture: with the wide matrix
+    // it lands f times too close to the middle. They read the matrix through 0x57b4f8 (r4 = projection, returns r4 + 0x10;
+    // its caller's return address is at sp + 4), so they get a copy with the 16:9 x row, on the free stack below sp (used
+    // at once by the multiply 0x2070fc, which needs < 0x100 bytes). NX_UW_HUD=0: off.
+    static const bool hud = !getenv("NX_UW_HUD") || atoi(getenv("NX_UW_HUD")) != 0;
+    if (f > 1 && hud && from && ld32(p + 0xc0) == 0) {
+        float a;
+        memcpy(&a, GPTR(p + 0xa4), 4);
+        if ((from == 0x3034c8 || from == 0x3039e8 || from == 0x2ee4bc || from == 0x3044ec) && fabsf(a - 16.f / 9 * f) < 0.01f) {
+            const uint32_t m = (c->r[13] - 0x400) & ~0xfu;
+            float v[16];
+            memcpy(v, GPTR(p + 0x10), sizeof v);
+            for (int i = 0; i < 4; i++) v[i] *= f;
+            memcpy(GPTR(m), v, sizeof v);
+            c->r[4] = m - 0x10;
+        }
+    }
 }
 // Ultrawide shadows (s131, Promise / ElegantForm: building shadows stop at the 16:9 lines in Shibuya). The shadow
 // cascades are fitted to a view box built by frustum_lookat (0x598278) from (s1 fov y, s2 near, s3 far, s4 aspect);
