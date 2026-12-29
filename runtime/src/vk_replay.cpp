@@ -2536,6 +2536,9 @@ static int field_hud_anchor(const Cmd& k, uint32_t stride) {
     if (g_pane_frame != ~0u && g_present_no - g_pane_frame <= 3) return 1;  // Topic menu / dim over the field: its own layout
     if (x1 <= 200 && y1 <= 160) return 0;  // 200 / 160: the CALL portrait pops to 72..153 x 10..91, the spin-in to 189 x 148
     if (x0 >= 900 && y1 <= 500) return 2;  // SCENE banner, radar, area name, party panel (dungeons; third member to y 488)
+    // the notice under the radar ("The enemies' presence has disappeared.", #41): right end fixed at x 1214, y 101..141, its
+    // left cap and text start further left the longer the text is; its parts must not split
+    if (x0 >= 640 && x1 <= 1214.5f && (clip ? y0 >= 101 && y1 <= 141 : fabsf(y0 - 101) < 0.5f && fabsf(y1 - 141) < 0.5f)) return 2;
     return 1;
 }
 

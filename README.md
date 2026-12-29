@@ -40,7 +40,7 @@ into an ordinary Windows x64 program, and its graphics run on Vulkan. There is n
 > your own discretion.
 
 > [!WARNING]
-> **v1.0.1.** Stable release. The creator has played it until end-game, with
+> **v1.0.2.** Stable release. The creator has played it until end-game, with
 > saving and loading. It is tested on NVIDIA RTX and AMD Radeon (desktop and handheld), a GeForce 920MX laptop and Steam Deck.
 > Intel GPUs and other Linux PCs are less tested: bug reports are very welcome.
 
@@ -63,7 +63,7 @@ Sessions #FE Encore and all related names, characters and assets are trademarks 
 ## Contents
 
 - [Features](#features)
-- [What's new in v1.0.1](#whats-new-in-v101)
+- [What's new in v1.0.2](#whats-new-in-v102)
 - [Requirements](#requirements)
 - [Installing and playing](#installing-and-playing)
 - [Updating](#updating)
@@ -167,7 +167,15 @@ Sessions #FE Encore and all related names, characters and assets are trademarks 
 - Copy system info and open the last log for bug reports.
 - The window icon and the Play page picture come from your own game (the NSP's icon and your title screen).
 
-## What's new in v1.0.1
+## What's new in v1.0.2
+
+- **Fixed (issue #41, thanks myrkG):** at 21:9 and 32:9 the weakness markers, damage and WEAK popups, small HP bars and the
+  target panel now sit on the right characters in battle. They were pulled towards the middle of the screen.
+- **Fixed (issue #41):** long messages under the Enemy Radar ("The enemies' presence has disappeared.") are no longer split
+  in two at 21:9 and 32:9.
+- 16:9 looks the same as before. No game code change: after **Update**, no `game.dll` rebuild is needed.
+
+### v1.0.1
 
 - **Fixed (issue #39, thanks gaprelrose-sketch):** battle voice subtitles, battle speed notices, the P5 battle panel, FSR 1 upscaling and sharpening now work on Intel GPUs and single-queue AMD GPUs (and Linux / Steam Deck). The single-queue present path previously skipped those passes.
 - **Fixed (issue #40, thanks gaprelrose-sketch):** full-screen dark flickering on Intel UHD Graphics in borderless fullscreen whenever menus or dialogue opened and closed. All overlay menus, hint pills (`(-) Exit / Title`, `R3 Log`) and the dialogue backlog now composite directly inside the Vulkan frame instead of separate Windows popup windows (which also brings the backlog, `R3 Log` pill and P5 panel to Linux).
